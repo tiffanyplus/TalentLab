@@ -154,7 +154,6 @@ function normalizeSpells(json) {
   const cname = className(json);
   const sd = json.spell_desc || {};
   const tabs = (sb.tabs || []).map(t => ({ name: t.name, spells: t.spells || [] }));
-  if (Array.isArray(sb.general) && sb.general.length) tabs.push({ name: 'General', spells: sb.general });
   const fromTalent = new Set(sb.talents || []);
   const rankNum = r => parseInt(String(r).replace(/\D+/g, ''), 10) || 0;
   const out = [], seen = new Set();
@@ -1602,6 +1601,190 @@ function showSaves() {
   $('#savesDialog').showModal();
 }
 
+// ---------------------------------------------------------------- public builds (Supabase)
+const CFG = window.TALENTLAB_CONFIG || {};
+const pubReady = () => !!(CFG.supabaseUrl && CFG.supabaseKey);
+const TAGS = ['Leveling', 'PvE', 'PvP', 'Other'];
+function voterId() {
+  let v = store.get('voter');
+  if (!v) { v = crypto.randomUUID(); store.set('voter', v); }
+  return v;
+}
+async function sb(path, { method = 'GET', body, prefer } = {}) {
+  const r = await fetch(CFG.supabaseUrl.replace(/\/$/, '') + '/rest/v1/' + path, {
+    method,
+    headers: {
+      apikey: CFG.supabaseKey, Authorization: 'Bearer ' + CFG.supabaseKey,
+      'Content-Type': 'application/json', ...(prefer ? { Prefer: prefer } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!r.ok) {
+    let msg = r.status + ' ' + r.statusText;
+    try { const j = await r.json(); msg = j.message || j.hint || msg; } catch {}
+    throw new Error(msg);
+  }
+  return r.status === 204 ? null : r.json();
+}
+function notSetUp() {
+  toast('Public builds are not set up yet — see README → Public builds', 4000);
+}
+
+// Load a build + packed edits for a class (used by #pub links and the browser)
+async function loadShared(cls, build, packed, level) {
+  let diff = {};
+  if (packed) {
+    try { diff = await unpack(packed); }
+    catch { toast('Could not read the edits in this build', 4000); diff = {}; }
+  }
+  const mine = store.get('edits:' + cls);
+  if (mine && JSON.stringify(mine) !== JSON.stringify(diff) &&
+      !confirm('Loading this build replaces your current edits for this class. Continue? (Save them first via More → Save theorycraft if you want to keep them.)')) return false;
+  if (level) { S.level = clamp(+level || 60, 10, 60); $('#levelInput').value = S.level; }
+  await selectClass(cls, { build: build || '', diff });
+  if (!Object.keys(diff).length) store.del('edits:' + cls);
+  return true;
+}
+
+function openPublish() {
+  if (!pubReady()) return notSetUp();
+  if (!S.cls || !S.trees.length) return;
+  const dlg = $('#publishDialog');
+  const d = computeDiff();
+  const nChanges = describeChanges().length;
+  $('#pubSummary').innerHTML = `<b>${esc(S.cls.name)}</b> · ${esc(S.trees.map(treeSpent).join('/'))} · level ${totalSpent() ? totalSpent() + FIRST_TALENT_LEVEL - 1 : '–'}` +
+    (nChanges ? ` · <span class="pub-edits">${nChanges} talent/ability change${nChanges > 1 ? 's' : ''} included</span>` : ' · original talents');
+  $('#pubTitle').value = '';
+  $('#pubAuthor').value = store.get('author', '');
+  $('#pubNotes').value = '';
+  $('#pubTag').replaceChildren(...TAGS.map(t => h('option', { value: t }, t)));
+  $('#pubError').textContent = '';
+  const btn = $('#pubSubmit');
+  btn.disabled = false;
+  btn.onclick = async e => {
+    e.preventDefault();
+    const title = $('#pubTitle').value.trim();
+    if (title.length < 3) { $('#pubError').textContent = 'Give it a title (at least 3 characters).'; return; }
+    if (!totalSpent() && !nChanges) { $('#pubError').textContent = 'Spend some points or make some changes first.'; return; }
+    const author = $('#pubAuthor').value.trim().slice(0, 40) || 'Anonymous';
+    store.set('author', author === 'Anonymous' ? '' : author);
+    btn.disabled = true;
+    try {
+      const rows = await sb('builds', {
+        method: 'POST', prefer: 'return=representation',
+        body: {
+          class: S.cls.id, title: title.slice(0, 80), author, tag: $('#pubTag').value,
+          notes: $('#pubNotes').value.trim().slice(0, 2000), build: encodeBuild(),
+          split: S.trees.map(treeSpent).join('/'), level: S.level,
+          edits: Object.keys(d).length ? await pack(d) : '', edit_count: nChanges,
+        },
+      });
+      const id = rows?.[0]?.id;
+      const mine = store.get('published', []); mine.push(id); store.set('published', mine);
+      dlg.close();
+      await copy(`${location.origin}${location.pathname}#pub=${id}`, 'Published! Link copied');
+    } catch (err) {
+      $('#pubError').textContent = 'Could not publish: ' + err.message;
+      btn.disabled = false;
+    }
+  };
+  dlg.showModal();
+  $('#pubTitle').focus();
+}
+
+const browseState = { cls: null, tag: '', sort: 'top', rows: [], done: false };
+function openBrowse() {
+  if (!pubReady()) return notSetUp();
+  browseState.cls = S.cls?.id && S.cls.id !== 'example' ? S.cls.id : '';
+  drawBrowseFilters();
+  fetchBrowse(true);
+  $('#browseDialog').showModal();
+}
+function drawBrowseFilters() {
+  const st = browseState;
+  const clsSel = h('select', { onchange: e => { st.cls = e.target.value; fetchBrowse(true); } },
+    h('option', { value: '' }, 'All classes'),
+    ...S.classes.filter(c => c.id !== 'example').map(c => h('option', { value: c.id, selected: c.id === st.cls }, c.name)));
+  const chip = (val, label, key) => h('button', {
+    type: 'button', class: 'chip' + (st[key] === val ? ' active' : ''),
+    onclick: () => { st[key] = val; drawBrowseFilters(); fetchBrowse(true); },
+  }, label);
+  $('#browseFilters').replaceChildren(
+    clsSel,
+    h('div', { class: 'chips' }, chip('', 'All', 'tag'), ...TAGS.map(t => chip(t, t, 'tag'))),
+    h('div', { class: 'chips' }, chip('top', '👍 Top', 'sort'), chip('new', 'Newest', 'sort')),
+  );
+}
+async function fetchBrowse(reset) {
+  const st = browseState;
+  if (reset) { st.rows = []; st.done = false; }
+  const list = $('#browseList');
+  if (reset) list.replaceChildren(h('li', { class: 'browse-empty' }, 'Loading…'));
+  const q = new URLSearchParams({
+    select: 'id,created_at,class,title,author,tag,notes,split,level,edit_count,votes',
+    order: st.sort === 'top' ? 'votes.desc,created_at.desc' : 'created_at.desc',
+    limit: '40', offset: String(st.rows.length),
+  });
+  if (st.cls) q.set('class', 'eq.' + st.cls);
+  if (st.tag) q.set('tag', 'eq.' + st.tag);
+  try {
+    const rows = await sb('builds?' + q);
+    st.rows.push(...rows);
+    st.done = rows.length < 40;
+    drawBrowse();
+  } catch (err) {
+    list.replaceChildren(h('li', { class: 'browse-empty' }, 'Could not load builds: ' + err.message));
+  }
+}
+function drawBrowse() {
+  const st = browseState;
+  const voted = new Set(store.get('voted', []));
+  const mine = new Set(store.get('published', []));
+  const list = $('#browseList');
+  if (!st.rows.length) { list.replaceChildren(h('li', { class: 'browse-empty' }, 'No builds yet — publish the first one!')); return; }
+  list.replaceChildren(...st.rows.map(r => {
+    const meta = S.classes.find(c => c.id === r.class) || { name: r.class, icon: 'classicon_' + r.class };
+    const voteBtn = h('button', {
+      class: 'vote' + (voted.has(r.id) ? ' on' : ''), title: voted.has(r.id) ? 'Remove your thumbs up' : 'Thumbs up',
+      onclick: async () => {
+        const up = !voted.has(r.id);
+        voteBtn.disabled = true;
+        try {
+          r.votes = await sb('rpc/vote', { method: 'POST', body: { b: r.id, v: voterId(), up } });
+          up ? voted.add(r.id) : voted.delete(r.id);
+          store.set('voted', [...voted]);
+        } catch (err) { toast('Vote failed: ' + err.message, 3500); }
+        drawBrowse();
+      },
+    }, '👍 ', String(r.votes));
+    return h('li', { class: 'browse-row' },
+      iconImg(meta.icon || 'classicon_' + r.class, { class: 'browse-cls', title: meta.name }),
+      h('div', { class: 'browse-body' },
+        h('div', { class: 'browse-title' }, r.title, mine.has(r.id) ? h('span', { class: 'browse-mine' }, 'yours') : null),
+        h('div', { class: 'browse-meta' },
+          `${meta.name} · ${r.split} · ${r.tag} · by ${r.author} · ${new Date(r.created_at).toLocaleDateString()}`,
+          r.edit_count ? h('span', { class: 'browse-edits', title: 'This build changes talents or abilities' }, ` · ✎ ${r.edit_count} change${r.edit_count > 1 ? 's' : ''}`) : null),
+        r.notes ? h('div', { class: 'browse-notes' }, r.notes) : null,
+      ),
+      h('div', { class: 'browse-actions' },
+        voteBtn,
+        h('button', { class: 'primary', onclick: () => loadPublished(r.id) }, 'Load'),
+        h('button', { title: 'Copy link', onclick: () => copy(`${location.origin}${location.pathname}#pub=${r.id}`, 'Link copied') }, '🔗'),
+      ),
+    );
+  }), ...(st.done ? [] : [h('li', { class: 'browse-more' }, h('button', { onclick: () => fetchBrowse(false) }, 'Load more'))]));
+}
+async function loadPublished(id) {
+  if (!pubReady()) return notSetUp();
+  try {
+    const rows = await sb('builds?select=*&id=eq.' + encodeURIComponent(id));
+    const r = rows?.[0];
+    if (!r) return toast('That build no longer exists', 3500);
+    if ($('#browseDialog').open) $('#browseDialog').close();
+    if (await loadShared(r.class, r.build, r.edits, r.level)) toast(`Loaded “${r.title}” by ${r.author}`, 3000);
+  } catch (err) { toast('Could not load build: ' + err.message, 4000); }
+}
+
 // ---------------------------------------------------------------- misc
 function showNotice(html) { const n = $('#notice'); n.innerHTML = html; n.hidden = false; }
 function hideNotice() { $('#notice').hidden = true; }
@@ -1625,6 +1808,8 @@ function wire() {
   $('#btnRedo').onclick = redo;
   $('#btnShare').onclick = () => S.cls && S.trees.length && shareLink();
   $('#btnRestoreAll').onclick = restoreAll;
+  $('#btnPublish').onclick = openPublish;
+  $('#btnBrowse').onclick = openBrowse;
   $('#btnCopyChanges').onclick = () => { const t = changesText(); t ? copy(t, 'Changes copied') : toast('No changes yet'); };
 
   const menu = $('#moreMenu');
@@ -1680,6 +1865,11 @@ function wire() {
 
 async function bootFromHash() {
   const p = new URLSearchParams(location.hash.slice(1));
+  if (p.get('pub')) {
+    await loadPublished(p.get('pub'));
+    history.replaceState(null, '', location.pathname + location.search);
+    return !!S.cls;
+  }
   const c = p.get('c');
   if (!c) return false;
   let diff = null;

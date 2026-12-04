@@ -17,6 +17,17 @@ If you'd rather the site use a fixed copy (so talentsforever updates don't shift
 - Locally: `node tools/fetch-data.mjs` (Node 18+) or `powershell -ExecutionPolicy Bypass -File tools\fetch-data.ps1`, then commit `data/`.
 - On GitHub: the web uploader skips hidden folders, so create the workflow by hand. Use **Add file → Create new file**, name it `.github/workflows/update-data.yml`, and paste in the file from this folder. Then go to **Actions → Update talent data → Run workflow**.
 
+## Public builds (Browse builds / Publish)
+
+Players can publish builds (with their talent edits) and give them a thumbs up. Builds are stored in a free [Supabase](https://supabase.com) database.
+
+1. Create a free Supabase account and a new project (any name and region; save the database password somewhere).
+2. In the project, open **SQL Editor → New query**, paste everything from `supabase/schema.sql`, and click **Run**.
+3. Open **Project Settings → API** (or the **Connect** button) and copy the **Project URL** and the **anon / publishable** key.
+4. Put them in `js/config.js` and commit. The anon key is meant to be public; never put the `service_role` / secret key in the site.
+
+Visitors need no account: one thumbs up per build per browser. To remove spam, delete the row in Supabase's **Table Editor → builds**.
+
 ## Run it locally
 
 Browsers block loading the JSON files when you open `index.html` straight from disk, so start a tiny server in the folder:

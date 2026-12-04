@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Talent Lab — WoW Forever talent theorycrafting</title>
   <meta name="description" content="Edit WoW Forever talent trees and try theorycraft builds: change descriptions, move talents, swap icons, share a link.">
-  <link rel="stylesheet" href="css/style.css?v=8">
+  <link rel="stylesheet" href="css/style.css?v=9">
 </head>
 <body>
   <header class="topbar">
@@ -36,6 +36,8 @@
       <button id="btnUndo" title="Undo edit (Ctrl+Z)">↶</button>
       <button id="btnRedo" title="Redo edit (Ctrl+Y)">↷</button>
       <button id="btnResetBuild" title="Clear all spent points">Reset points</button>
+      <button id="btnBrowse" title="Browse builds other players published">Browse builds</button>
+      <button id="btnPublish" title="Share this build publicly so others can find and 👍 it">Publish</button>
       <button id="btnShare" class="primary" title="Copy a link with this build and your edits">Copy link</button>
       <div class="menu">
         <button id="btnMore" aria-haspopup="true">More ▾</button>
@@ -99,6 +101,31 @@
     <div class="dialog-foot"><span id="iconHover" class="icon-hover"></span><span id="iconCount"></span></div>
   </dialog>
 
+  <dialog id="publishDialog" class="dialog dialog-sm">
+    <form method="dialog" class="dialog-head">
+      <h2>Publish build</h2>
+      <button value="cancel" aria-label="Close">✕</button>
+    </form>
+    <p id="pubSummary" class="pub-summary"></p>
+    <label class="field">Title <input id="pubTitle" maxlength="80" placeholder="e.g. SL/SL Affliction PvP"></label>
+    <div class="row-fields two">
+      <label class="field">Your name <input id="pubAuthor" maxlength="40" placeholder="Anonymous"></label>
+      <label class="field">What's it for? <select id="pubTag"></select></label>
+    </div>
+    <label class="field">Notes (optional) <textarea id="pubNotes" maxlength="2000" rows="4" placeholder="How to play it, what the talent changes are for…"></textarea></label>
+    <p class="hint">Anyone can see published builds. Your talent and ability edits are included, so people see your version of the trees.</p>
+    <div class="pub-foot"><span id="pubError" class="pub-error"></span><button id="pubSubmit" class="primary">Publish</button></div>
+  </dialog>
+
+  <dialog id="browseDialog" class="dialog">
+    <form method="dialog" class="dialog-head">
+      <h2>Community builds</h2>
+      <button value="cancel" aria-label="Close">✕</button>
+    </form>
+    <div id="browseFilters" class="browse-filters"></div>
+    <ul id="browseList" class="browse-list"></ul>
+  </dialog>
+
   <dialog id="savesDialog" class="dialog">
     <form method="dialog" class="dialog-head">
       <h2>Saved theorycrafts</h2>
@@ -113,6 +140,7 @@
     Edits are stored in your browser.
   </footer>
 
-  <script src="js/app.js?v=8"></script>
+  <script src="js/config.js?v=9"></script>
+  <script src="js/app.js?v=9"></script>
 </body>
 </html>

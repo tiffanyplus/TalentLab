@@ -372,3 +372,28 @@ body.mode-edit .slot.ghost:hover::after { content: none !important; }
 /* revert / restore / delete only in Edit mode */
 body:not(.mode-edit) .chg-act,
 body:not(.mode-edit) #btnRestoreAll { display: none !important; }
+
+/* ---------- public builds ---------- */
+.dialog-sm { width: min(560px, 94vw); }
+.pub-summary { margin: 0 0 12px; font-size: 13px; color: var(--muted); }
+.pub-summary b { color: var(--text); }
+.pub-edits { color: var(--edit); }
+.row-fields.two { grid-template-columns: 1fr 1fr; }
+.pub-foot { display: flex; justify-content: flex-end; align-items: center; gap: 12px; }
+.pub-error { color: var(--red); font-size: 13px; flex: 1; }
+.browse-filters { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+.browse-filters .chips { margin: 0; }
+.browse-list { list-style: none; margin: 0; padding: 0; max-height: 65vh; overflow: auto; }
+.browse-row { display: flex; gap: 12px; align-items: flex-start; padding: 10px 6px; border-bottom: 1px solid var(--line); }
+.browse-cls { width: 36px; height: 36px; border-radius: 50%; border: 1px solid #000; flex-shrink: 0; }
+.browse-body { flex: 1; min-width: 0; }
+.browse-title { font-weight: bold; font-size: 15px; }
+.browse-mine { font-size: 10px; font-weight: normal; background: var(--gold-dim); color: #000; border-radius: 4px; padding: 0 5px; margin-left: 8px; vertical-align: 2px; }
+.browse-meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.browse-edits { color: var(--edit); }
+.browse-notes { font-size: 13px; color: #cfc8b8; margin-top: 6px; white-space: pre-wrap; line-height: 1.4; max-height: 5.6em; overflow: hidden; }
+.browse-actions { display: flex; gap: 6px; flex-shrink: 0; align-items: center; }
+.vote { min-width: 62px; }
+.vote.on { background: #1d3a24; border-color: var(--green); color: var(--green); }
+.browse-empty { color: var(--muted); padding: 20px 6px; text-align: center; }
+.browse-more { text-align: center; padding: 10px; }
