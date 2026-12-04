@@ -1652,8 +1652,18 @@ function openPublish() {
   const dlg = $('#publishDialog');
   const d = computeDiff();
   const nChanges = describeChanges().length;
-  $('#pubSummary').innerHTML = `<b>${esc(S.cls.name)}</b> · ${esc(S.trees.map(treeSpent).join('/'))} · level ${totalSpent() ? totalSpent() + FIRST_TALENT_LEVEL - 1 : '–'}` +
-    (nChanges ? ` · <span class="pub-edits">${nChanges} talent/ability change${nChanges > 1 ? 's' : ''} included</span>` : ' · original talents');
+  const split = S.trees.map(treeSpent).join('/');
+  const pts = $('#pubPoints');
+  pts.checked = false;
+  pts.disabled = !totalSpent();
+  $('#pubPointsLabel').textContent = totalSpent() ? `Also include my talent points (${split}, level ${totalSpent() + FIRST_TALENT_LEVEL - 1})` : 'Also include my talent points (none spent)';
+  const drawSummary = () => {
+    $('#pubSummary').innerHTML = `<b>${esc(S.cls.name)}</b> · ` +
+      (nChanges ? `<span class="pub-edits">${nChanges} talent/ability change${nChanges > 1 ? 's' : ''}</span>` : 'no talent changes') +
+      (pts.checked ? ` · points ${esc(split)}` : ' · no points');
+  };
+  pts.onchange = drawSummary;
+  drawSummary();
   $('#pubTitle').value = '';
   $('#pubAuthor').value = store.get('author', '');
   $('#pubNotes').value = '';
@@ -1665,7 +1675,8 @@ function openPublish() {
     e.preventDefault();
     const title = $('#pubTitle').value.trim();
     if (title.length < 3) { $('#pubError').textContent = 'Give it a title (at least 3 characters).'; return; }
-    if (!totalSpent() && !nChanges) { $('#pubError').textContent = 'Spend some points or make some changes first.'; return; }
+    const withPts = pts.checked && totalSpent() > 0;
+    if (!nChanges && !withPts) { $('#pubError').textContent = 'Nothing to publish yet: make some talent changes, or tick "include my talent points".'; return; }
     const author = $('#pubAuthor').value.trim().slice(0, 40) || 'Anonymous';
     store.set('author', author === 'Anonymous' ? '' : author);
     btn.disabled = true;
@@ -1674,8 +1685,8 @@ function openPublish() {
         method: 'POST', prefer: 'return=representation',
         body: {
           class: S.cls.id, title: title.slice(0, 80), author, tag: $('#pubTag').value,
-          notes: $('#pubNotes').value.trim().slice(0, 2000), build: encodeBuild(),
-          split: S.trees.map(treeSpent).join('/'), level: S.level,
+          notes: $('#pubNotes').value.trim().slice(0, 2000),
+          build: withPts ? encodeBuild() : '', split: withPts ? split : '', level: withPts ? S.level : 60,
           edits: Object.keys(d).length ? await pack(d) : '', edit_count: nChanges,
         },
       });
@@ -1721,7 +1732,7 @@ async function fetchBrowse(reset) {
   const list = $('#browseList');
   if (reset) list.replaceChildren(h('li', { class: 'browse-empty' }, 'Loading…'));
   const q = new URLSearchParams({
-    select: 'id,created_at,class,title,author,tag,notes,split,level,edit_count,votes',
+    select: 'id,created_at,class,title,author,tag,notes,build,split,level,edit_count,votes',
     order: st.sort === 'top' ? 'votes.desc,created_at.desc' : 'created_at.desc',
     limit: '40', offset: String(st.rows.length),
   });
@@ -1762,26 +1773,32 @@ function drawBrowse() {
       h('div', { class: 'browse-body' },
         h('div', { class: 'browse-title' }, r.title, mine.has(r.id) ? h('span', { class: 'browse-mine' }, 'yours') : null),
         h('div', { class: 'browse-meta' },
-          `${meta.name} · ${r.split} · ${r.tag} · by ${r.author} · ${new Date(r.created_at).toLocaleDateString()}`,
-          r.edit_count ? h('span', { class: 'browse-edits', title: 'This build changes talents or abilities' }, ` · ✎ ${r.edit_count} change${r.edit_count > 1 ? 's' : ''}`) : null),
+          `${meta.name} · ${r.tag} · by ${r.author} · ${new Date(r.created_at).toLocaleDateString()}`,
+          r.edit_count ? h('span', { class: 'browse-edits', title: 'This build changes talents or abilities' }, ` · ✎ ${r.edit_count} change${r.edit_count > 1 ? 's' : ''}`) : null,
+          r.build ? h('span', { class: 'browse-pts', title: 'Talent points included' }, ` · ● ${r.split}`) : null),
         r.notes ? h('div', { class: 'browse-notes' }, r.notes) : null,
       ),
       h('div', { class: 'browse-actions' },
         voteBtn,
-        h('button', { class: 'primary', onclick: () => loadPublished(r.id) }, 'Load'),
+        ...(r.build
+          ? [h('button', { class: 'primary', title: 'Load the talent changes and the points', onclick: () => loadPublished(r.id, true) }, 'Load with points'),
+             h('button', { title: 'Load only the talent/ability changes, no points spent', onclick: () => loadPublished(r.id, false) }, 'Changes only')]
+          : [h('button', { class: 'primary', onclick: () => loadPublished(r.id, false) }, 'Load')]),
         h('button', { title: 'Copy link', onclick: () => copy(`${location.origin}${location.pathname}#pub=${r.id}`, 'Link copied') }, '🔗'),
       ),
     );
   }), ...(st.done ? [] : [h('li', { class: 'browse-more' }, h('button', { onclick: () => fetchBrowse(false) }, 'Load more'))]));
 }
-async function loadPublished(id) {
+async function loadPublished(id, withPoints = true) {
   if (!pubReady()) return notSetUp();
   try {
     const rows = await sb('builds?select=*&id=eq.' + encodeURIComponent(id));
     const r = rows?.[0];
     if (!r) return toast('That build no longer exists', 3500);
     if ($('#browseDialog').open) $('#browseDialog').close();
-    if (await loadShared(r.class, r.build, r.edits, r.level)) toast(`Loaded “${r.title}” by ${r.author}`, 3000);
+    const pts = withPoints && r.build;
+    if (await loadShared(r.class, pts ? r.build : '', r.edits, pts ? r.level : null))
+      toast(`Loaded “${r.title}” by ${r.author}${r.build && !pts ? ' (changes only)' : ''}`, 3000);
   } catch (err) { toast('Could not load build: ' + err.message, 4000); }
 }
 

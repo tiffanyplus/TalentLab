@@ -397,3 +397,6 @@ body:not(.mode-edit) #btnRestoreAll { display: none !important; }
 .vote.on { background: #1d3a24; border-color: var(--green); color: var(--green); }
 .browse-empty { color: var(--muted); padding: 20px 6px; text-align: center; }
 .browse-more { text-align: center; padding: 10px; }
+
+.pub-points { margin: 4px 0 12px; }
+.browse-pts { color: var(--gold); }

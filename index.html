@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Talent Lab — WoW Forever talent theorycrafting</title>
   <meta name="description" content="Edit WoW Forever talent trees and try theorycraft builds: change descriptions, move talents, swap icons, share a link.">
-  <link rel="stylesheet" href="css/style.css?v=10">
+  <link rel="stylesheet" href="css/style.css?v=11">
 </head>
 <body>
   <header class="topbar">
@@ -112,8 +112,9 @@
       <label class="field">Your name <input id="pubAuthor" maxlength="40" placeholder="Anonymous"></label>
       <label class="field">What's it for? <select id="pubTag"></select></label>
     </div>
+    <label class="field check pub-points"><input id="pubPoints" type="checkbox"> <span id="pubPointsLabel">Also include my talent points</span></label>
     <label class="field">Notes (optional) <textarea id="pubNotes" maxlength="2000" rows="4" placeholder="How to play it, what the talent changes are for…"></textarea></label>
-    <p class="hint">Anyone can see published builds. Your talent and ability edits are included, so people see your version of the trees.</p>
+    <p class="hint">Anyone can see published builds. Your talent and ability changes are always included. With points included, people can choose to load it with your points spent or just the changes.</p>
     <div class="pub-foot"><span id="pubError" class="pub-error"></span><button id="pubSubmit" class="primary">Publish</button></div>
   </dialog>
 
@@ -140,7 +141,7 @@
     Edits are stored in your browser.
   </footer>
 
-  <script src="js/config.js?v=10"></script>
-  <script src="js/app.js?v=10"></script>
+  <script src="js/config.js?v=11"></script>
+  <script src="js/app.js?v=11"></script>
 </body>
 </html>
