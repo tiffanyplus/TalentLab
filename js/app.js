@@ -892,26 +892,43 @@ function liveSpellField(s, key, value) {
   renderChanges();
 }
 
-// "Increases damage by {2/4/6}%" -> one text per rank
-function expandTemplate(tpl, max) {
-  return Array.from({ length: max }, (_, i) => tpl.replace(/\{([^{}]+)\}/g, (_, g) => {
-    const parts = g.split('/');
-    return parts[Math.min(i, parts.length - 1)].trim();
-  }));
-}
-function guessTemplate(desc) {
-  if (desc.length < 2) return desc[0] || '';
-  const all = desc.map(x => String(x).split(/(\d+(?:\.\d+)?)/));
-  if (!all.every(a => a.length === all[0].length)) return desc[0];
-  let out = '';
+// ---- rank text: one description with {a}, {b}… tokens, each token has a value per rank
+const LETTERS = 'abcdefghijklmnopqrstuvwxyz';
+const fmtNum = n => (typeof n === 'number' && isFinite(n)) ? String(+n.toFixed(2)) : String(n ?? '?');
+const tokensIn = tpl => [...new Set([...String(tpl).matchAll(/\{([a-z])\}/g)].map(m => m[1]))];
+
+// Per-rank texts -> one text where every number that changes between ranks becomes {a}, {b}, …
+function parseRanks(desc) {
+  const last = desc[desc.length - 1] || '';
+  if (desc.length < 2) return { tpl: last, vals: {}, ok: true };
+  const all = desc.map(x => String(x ?? '').split(/(\d+(?:\.\d+)?)/));
+  if (!all.every(a => a.length === all[0].length)) return { tpl: last, vals: {}, ok: false };
+  let tpl = '', k = 0;
+  const vals = {};
   for (let i = 0; i < all[0].length; i++) {
-    const vals = all.map(a => a[i]);
-    const allSame = vals.every(v => v === vals[0]);
-    if (i % 2 === 0) { if (!allSame) return desc[0]; out += vals[0]; }
-    else out += allSame ? vals[0] : `{${vals.join('/')}}`;
+    const v = all.map(a => a[i]);
+    const same = v.every(x => x === v[0]);
+    if (i % 2 === 0) { if (!same) return { tpl: last, vals: {}, ok: false }; tpl += v[0]; }
+    else if (same) tpl += v[0];
+    else { const L = LETTERS[k++] || 'z'; tpl += `{${L}}`; vals[L] = v.map(Number); }
   }
+  return { tpl, vals, ok: true };
+}
+function stepOf(arr) {
+  if (arr.length < 2) return null;
+  const st = +(arr[1] - arr[0]).toFixed(4);
+  return arr.every((v, i) => i === 0 || Math.abs(v - arr[i - 1] - st) < 1e-6) ? st : null;
+}
+function fitVals(arr, max) {
+  const out = arr.slice(0, max);
+  const st = stepOf(arr) ?? 0;
+  while (out.length < max) out.push(out.length ? +(out[out.length - 1] + st).toFixed(2) : 1);
   return out;
 }
+function renderRanks(tpl, vals, max) {
+  return Array.from({ length: max }, (_, i) => String(tpl).replace(/\{([a-z])\}/g, (m, L) => vals[L] ? fmtNum(vals[L][i]) : m));
+}
+let rankEd = null; // { uid, tpl, vals, ok } for the talent open in the editor
 
 // ---------------------------------------------------------------- editor panel
 function renderEditor() {
@@ -955,12 +972,7 @@ function renderTalentEditor(ed, { t, ti, tree }) {
     h('select', { onchange: e => onSet(+e.target.value) },
       ...Array.from({ length: max }, (_, i) => h('option', { value: i + 1, selected: cur === i + 1 }, String(i + 1)))));
 
-  const descBox = h('div', {}, ...Array.from({ length: t.max }, (_, i) => h('label', { class: 'field' }, `Rank ${i + 1}`,
-    h('textarea', {
-      onfocus: onFocus, value: t.desc[i] ?? '',
-      oninput: e => { const d = t.desc.slice(); d[i] = e.target.value; liveTalentField(t, 'desc', d); },
-    }))));
-  const tplInput = inp({ placeholder: 'e.g. Increases damage by {2/4/6/8/10}%.' });
+  const rankSection = renderRankText(t, onFocus);
 
   ed.replaceChildren(...[
     h('h3', {}, t.oid ? 'Edit talent' : 'New talent', h('button', { class: 'small-btn', onclick: () => select(null), title: 'Esc' }, 'Close')),
@@ -974,21 +986,19 @@ function renderTalentEditor(ed, { t, ti, tree }) {
       numSelect('Column', t.col, COLS, v => moveTalent(t.uid, ti, t.row, v)),
       numSelect('Ranks', t.max, 9, v => edit(() => {
         t.max = v;
-        const d = t.desc.slice(0, v);
-        while (d.length < v) d.push(d[d.length - 1] ?? '');
-        t.desc = d;
+        if (rankEd?.uid === t.uid && rankEd.ok) {
+          for (const L of Object.keys(rankEd.vals)) rankEd.vals[L] = fitVals(rankEd.vals[L], v);
+          t.desc = renderRanks(rankEd.tpl, rankEd.vals, v);
+        } else {
+          const d = t.desc.slice(0, v);
+          while (d.length < v) d.push(d[d.length - 1] ?? '');
+          t.desc = d;
+        }
       })),
     ),
     h('label', { class: 'field' }, 'Requires (that talent must be maxed)', reqSelect),
     h('label', { class: 'field check' }, h('input', { type: 'checkbox', checked: t.passive !== false, onchange: e => edit(() => { t.passive = e.target.checked; }, { editor: false }) }), 'Passive (untick for an active ability)'),
-    h('div', { class: 'ed-section' },
-      h('div', { class: 'ed-section-title' }, 'Text per rank',
-        h('button', { class: 'small-btn', title: 'Turn the rank texts into a {a/b/c} template', onclick: () => { tplInput.value = guessTemplate(t.desc); tplInput.focus(); } }, 'Make template')),
-      h('label', { class: 'field' }, 'Quick fill — write once, use {a/b/c} for numbers that change per rank',
-        h('div', { class: 'template-row' }, tplInput,
-          h('button', { onclick: () => { if (tplInput.value.trim()) edit(() => { t.desc = expandTemplate(tplInput.value, t.max); }); } }, 'Fill'))),
-      descBox,
-    ),
+    rankSection,
     b ? h('div', { class: 'ed-section' },
       h('div', { class: 'ed-section-title' }, 'talentsforever original',
         isEdited(t) ? h('button', { class: 'small-btn', onclick: () => revertTalent(t.uid) }, 'Revert') : null),
@@ -1002,6 +1012,102 @@ function renderTalentEditor(ed, { t, ti, tree }) {
       h('button', { class: 'danger', onclick: () => deleteTalent(t.uid) }, 'Delete talent'),
     ),
   ].filter(Boolean));
+}
+
+// One description box + a value row per {token}: start value, increase per rank, and each rank's value.
+function renderRankText(t, onFocus) {
+  if (!rankEd || rankEd.uid !== t.uid || JSON.stringify(renderRanks(rankEd.tpl, rankEd.vals, t.max)) !== JSON.stringify(t.desc)) {
+    rankEd = { uid: t.uid, ...parseRanks(t.desc) };
+  }
+  const R = rankEd;
+  const multi = t.max > 1;
+  const preview = h('ol', { class: 'rank-preview' });
+  const tokenBox = h('div', { class: 'tokens' });
+
+  const apply = () => {
+    const d = renderRanks(R.tpl, R.vals, t.max);
+    R.ok = true;
+    liveTalentField(t, 'desc', d);
+    drawPreview();
+  };
+  const drawPreview = () => {
+    const d = renderRanks(R.tpl, R.vals, t.max);
+    preview.replaceChildren(...(multi ? d.map(x => h('li', {}, x)) : []));
+    preview.hidden = !multi;
+  };
+  const ensureVals = () => {
+    for (const L of tokensIn(R.tpl)) if (!R.vals[L]) R.vals[L] = Array.from({ length: t.max }, (_, i) => i + 1);
+  };
+  const drawTokens = () => {
+    const toks = tokensIn(R.tpl);
+    tokenBox.replaceChildren(...toks.map(L => {
+      const arr = (R.vals[L] = fitVals(R.vals[L] || [1], t.max));
+      const st = stepOf(arr);
+      const startIn = h('input', { type: 'number', step: 'any', value: fmtNum(arr[0]), onfocus: onFocus, title: 'Value at rank 1' });
+      const stepIn = h('input', { type: 'number', step: 'any', value: st == null ? '' : fmtNum(st), placeholder: 'mixed', onfocus: onFocus, title: 'Added each rank' });
+      const cells = arr.map((v, i) => h('input', {
+        type: 'number', step: 'any', value: fmtNum(v), class: 'tok-cell', title: `Rank ${i + 1}`, onfocus: onFocus,
+        oninput: e => {
+          const n = parseFloat(e.target.value);
+          if (!isFinite(n)) return;
+          R.vals[L][i] = n;
+          const s2 = stepOf(R.vals[L]);
+          stepIn.value = s2 == null ? '' : fmtNum(s2);
+          if (i === 0) startIn.value = fmtNum(n);
+          apply();
+        },
+      }));
+      const fill = () => {
+        const a = parseFloat(startIn.value), d = parseFloat(stepIn.value);
+        if (!isFinite(a)) return;
+        R.vals[L] = Array.from({ length: t.max }, (_, i) => +(a + (isFinite(d) ? d : 0) * i).toFixed(2));
+        R.vals[L].forEach((v, i) => (cells[i].value = fmtNum(v)));
+        apply();
+      };
+      startIn.addEventListener('input', fill);
+      stepIn.addEventListener('input', fill);
+      return h('div', { class: 'tok-row' },
+        h('span', { class: 'tok-chip' }, `{${L}}`),
+        h('label', { class: 'tok-field' }, 'Rank 1', startIn),
+        multi ? h('label', { class: 'tok-field' }, '+ per rank', stepIn) : null,
+        multi ? h('div', { class: 'tok-cells' }, ...cells.map((c, i) => h('label', {}, h('span', {}, i + 1), c))) : null,
+      );
+    }));
+  };
+
+  const area = h('textarea', {
+    class: 'rank-text', value: R.tpl, rows: 4, onfocus: onFocus,
+    oninput: e => {
+      const before = tokensIn(R.tpl).join();
+      R.tpl = e.target.value;
+      ensureVals();
+      if (tokensIn(R.tpl).join() !== before) drawTokens();
+      apply();
+    },
+  });
+  const insertToken = () => {
+    const used = new Set(tokensIn(R.tpl));
+    const L = [...LETTERS].find(x => !used.has(x)) || 'z';
+    const pos = area.selectionStart ?? area.value.length;
+    S.pendingSnap = S.pendingSnap || snapshot();
+    area.value = area.value.slice(0, pos) + `{${L}}` + area.value.slice(area.selectionEnd ?? pos);
+    area.dispatchEvent(new Event('input'));
+    area.focus();
+    area.selectionStart = area.selectionEnd = pos + 3;
+  };
+
+  drawTokens(); drawPreview();
+  return h('div', { class: 'ed-section' },
+    h('div', { class: 'ed-section-title' }, 'Description',
+      h('button', { class: 'small-btn', title: 'Insert a value that changes per rank', onclick: insertToken }, '+ {x} value')),
+    h('div', { class: 'hint' }, multi
+      ? 'Write it once. Put {a}, {b}… where a number changes per rank, then set its rank 1 value and how much it goes up each rank.'
+      : 'Single-rank talent: {a} tokens work here too.'),
+    R.ok ? null : h('div', { class: 'hint warn' }, 'The ranks had different wording; editing here makes every rank use this text.'),
+    area,
+    tokenBox,
+    preview,
+  );
 }
 
 function renderSpellEditor(ed, s) {
@@ -1053,49 +1159,42 @@ function loadAllIcons() {
 
 function pickIcon(current, onPick) {
   const dlg = $('#iconDialog');
-  const search = $('#iconSearch');
   const grid = $('#iconGrid');
   const chips = $('#iconChips');
   const label = $('#iconHover');
   let filter = 'class';
-  let pool = { class: [...S.classIcons].sort(), all: null };
-  search.value = '';
-  label.textContent = current || '';
-
+  const pool = { class: [...S.classIcons].sort(), all: null };
+  label.textContent = '';
   const groups = [
-    ['class', `${S.cls?.name || 'This class'}`],
-    ['all', 'All classes'],
-    ['spell', 'spell_'],
-    ['ability', 'ability_'],
-    ['inv', 'inv_ (items)'],
+    ['class', S.cls?.name || 'This class'],
+    ['spell', 'Spells'],
+    ['ability', 'Abilities'],
+    ['inv', 'Items'],
+    ['other', 'Other'],
+    ['all', 'Everything'],
   ];
   const drawChips = () => chips.replaceChildren(...groups.map(([k, n]) => h('button', {
     type: 'button', class: 'chip' + (filter === k ? ' active' : ''),
     onclick: () => { filter = k; drawChips(); draw(); },
   }, n)));
-
   const draw = () => {
     let list = filter === 'class' ? pool.class : (pool.all || pool.class);
     if (filter === 'spell' || filter === 'ability' || filter === 'inv') list = list.filter(i => i.startsWith(filter + '_'));
-    const q = search.value.trim().toLowerCase().replace(/\s+/g, '_');
-    if (q) list = list.filter(i => i.includes(q));
-    const shown = list.slice(0, 1500);
-    $('#iconCount').textContent = `${list.length} icon${list.length === 1 ? '' : 's'}${list.length > shown.length ? ` (showing ${shown.length})` : ''}${filter !== 'class' && !pool.all ? ' · loading other classes…' : ''}`;
-    grid.replaceChildren(...shown.map(ic => h('button', {
+    if (filter === 'other') list = list.filter(i => !/^(spell|ability|inv)_/.test(i));
+    $('#iconCount').textContent = `${list.length} icons${filter !== 'class' && !pool.all ? ' · loading the other classes…' : ''}`;
+    grid.replaceChildren(...list.map(ic => h('button', {
       type: 'button', title: ic, class: ic === current ? 'current' : '',
       onmouseenter: () => (label.textContent = ic),
       onclick: () => { dlg.close(); if (ic !== current) onPick(ic); },
     }, iconImg(ic))));
+    grid.scrollTop = 0;
   };
-  search.oninput = draw;
-  search.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); grid.querySelector('button')?.click(); } };
   drawChips(); draw();
   dlg.showModal();
-  search.focus();
   loadAllIcons().then(set => {
     for (const i of S.classIcons) set.add(i);
     pool.all = [...set].sort();
-    if (dlg.open) draw();
+    if (dlg.open && filter !== 'class') draw();
   });
 }
 
