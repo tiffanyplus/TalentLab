@@ -558,6 +558,14 @@ function renderTree(tree, ti, rows, cols) {
 
 function renderEmpty(ti, row, col, outside) {
   const s = h('div', { class: 'slot empty' + (outside ? ' outside' : ''), 'data-tree': ti, 'data-row': row, 'data-col': col, style: { gridRow: row, gridColumn: col } });
+  // Faded icon of the talent that sat here in the original data
+  const orig = S.base[ti]?.talents.find(t => t.row === row && t.col === col);
+  if (orig) {
+    s.classList.add('ghost');
+    s.append(iconImg(orig.icon, { class: 'ghost-icon' }));
+    const where = findTalent(orig.oid);
+    s.title = `Originally: ${orig.name}` + (where ? ` (now at row ${where.t.row}, column ${where.t.col}${where.ti !== ti ? ' in ' + where.tree.name : ''})` : ' (removed)');
+  }
   if (S.mode === 'edit' && !outside) {
     s.addEventListener('click', () => {
       if (S.sel && !isSpellUid(S.sel)) moveTalent(S.sel, ti, row, col);
