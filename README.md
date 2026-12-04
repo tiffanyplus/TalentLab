@@ -6,15 +6,16 @@ It's plain HTML/CSS/JS with no build step, so it runs on GitHub Pages as-is.
 
 ## Put it on GitHub Pages
 
-1. Create a new repository on GitHub (for example `talent-lab`) and upload everything in this folder, including the hidden `.github` folder and `.nojekyll`.
-   - With git: `git init && git add . && git commit -m "Talent Lab" && git branch -M main && git remote add origin https://github.com/<you>/talent-lab.git && git push -u origin main`
-2. **Settings → Pages →** Source: *Deploy from a branch*, Branch: `main`, folder `/ (root)` → Save.
-3. **Get the talent data:** go to **Actions → Update talent data → Run workflow**. It downloads every class from talentsforever.com into `data/` and commits the files. Pages then redeploys on its own.
-   - If Actions are disabled on the repo, enable them under the Actions tab first.
-   - Or run it locally and commit `data/`: `node tools/fetch-data.mjs` (Node 18+), or on Windows without Node: `powershell -ExecutionPolicy Bypass -File tools\fetch-data.ps1`
-4. Your site is live at `https://<you>.github.io/talent-lab/`.
+1. Upload everything in this folder to your repository (replace the old files).
+2. **Settings → Pages →** Source: *Deploy from a branch*, Branch: `main`, folder `/ (root)`.
+3. Done. The site loads each class's talents and spellbook **live from talentsforever.com**, so it always compares against their current WoW Forever data. No data files needed.
 
-Until the data is in, only the **Example** class (made-up talents) has trees.
+### Optional: pin a snapshot of the data
+
+If you'd rather the site use a fixed copy (so talentsforever updates don't shift things under your edits), put `data/<class>.json` files in the repo. A file there wins over the live data.
+
+- Locally: `node tools/fetch-data.mjs` (Node 18+) or `powershell -ExecutionPolicy Bypass -File tools\fetch-data.ps1`, then commit `data/`.
+- On GitHub: the web uploader skips hidden folders, so create the workflow by hand. Use **Add file → Create new file**, name it `.github/workflows/update-data.yml`, and paste in the file from this folder. Then go to **Actions → Update talent data → Run workflow**.
 
 ## Run it locally
 
@@ -38,10 +39,19 @@ then open http://localhost:3000 (or :8000).
 - Click a talent → the editor panel opens: name, icon, ranks, requirement, passive/active, and one text box per rank
 - **Quick fill:** write the text once with `{2/4/6/8/10}` where the number changes per rank, then press Fill. *Make template* does the reverse from the current text.
 - **Move:** select a talent and click an empty slot, or drag & drop (dropping on another talent swaps them; works across trees). Arrow keys nudge it one slot. Alt+click another talent to swap.
-- **Icons:** click the big icon to search all icons used by the class, or type any in-game icon name (e.g. `spell_shadow_shadowbolt`). Custom images: put them in `icons/` and use `icons/my_icon.png`.
+- **Icons:** click the big icon to open the icon picker. It starts with this class's icons; *All classes* shows every icon from all nine classes (talents, spells, racials). The filter box narrows the list down.
+- The grid is fixed at 7 rows × 4 columns, like the game.
 - Click an empty slot with nothing selected to create a new talent. Del deletes, Ctrl+D duplicates, Esc deselects.
 - Ctrl+Z / Ctrl+Y undo and redo every edit.
-- Edited talents get a purple dot and new ones get a blue dot. The **Changes from original** panel lists everything you changed. *More → Copy list of changes* gives a plain-text changelog.
+- Edited talents get a purple dot and new ones get a blue dot.
+
+**Abilities** (below the trees)
+- Every spell the class trains, one card per spell at its highest rank, grouped by spellbook tab. Hover a card for the full tooltip.
+- Click one to edit its name, icon, rank, level, tooltip lines (cost, range, cast time) and description. Use *+ Add ability* to add new ones.
+
+**Changed from WoW Forever** (window on the right)
+- Lists every difference from the original talentsforever data: moved, renamed, new icon, rank changes, and old → new text. It covers talents and abilities.
+- Click an entry to jump to it. *Copy* gives a plain-text changelog.
 
 **Saving & sharing**
 - Everything saves automatically in your browser, per class.
@@ -57,9 +67,8 @@ index.html                 page
 css/style.css              styling
 js/app.js                  all the logic
 data/classes.json          class list (id, name, color, icon)
-data/<class>.json          talent data, talentsforever.com export format
+data/<class>.json          optional pinned data (otherwise loaded live)
 data/example.json          made-up example class
-icons/                     your own icon images (optional)
 tools/fetch-data.mjs|.ps1  download talent data
 .github/workflows/update-data.yml   "Update talent data" button on GitHub
 ```
