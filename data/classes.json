@@ -1,0 +1,62 @@
+[
+  {
+    "id": "warrior",
+    "name": "Warrior",
+    "color": "#C69B6D",
+    "icon": "classicon_warrior"
+  },
+  {
+    "id": "paladin",
+    "name": "Paladin",
+    "color": "#F48CBA",
+    "icon": "classicon_paladin"
+  },
+  {
+    "id": "hunter",
+    "name": "Hunter",
+    "color": "#AAD372",
+    "icon": "classicon_hunter"
+  },
+  {
+    "id": "rogue",
+    "name": "Rogue",
+    "color": "#FFF468",
+    "icon": "classicon_rogue"
+  },
+  {
+    "id": "priest",
+    "name": "Priest",
+    "color": "#FFFFFF",
+    "icon": "classicon_priest"
+  },
+  {
+    "id": "shaman",
+    "name": "Shaman",
+    "color": "#0070DD",
+    "icon": "classicon_shaman"
+  },
+  {
+    "id": "mage",
+    "name": "Mage",
+    "color": "#3FC7EB",
+    "icon": "classicon_mage"
+  },
+  {
+    "id": "warlock",
+    "name": "Warlock",
+    "color": "#8788EE",
+    "icon": "classicon_warlock"
+  },
+  {
+    "id": "druid",
+    "name": "Druid",
+    "color": "#FF7C0A",
+    "icon": "classicon_druid"
+  },
+  {
+    "id": "example",
+    "name": "Example",
+    "color": "#9a9384",
+    "icon": "inv_misc_book_09"
+  }
+]

@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Talent Lab — WoW Forever talent theorycrafting</title>
+  <meta name="description" content="Edit WoW Forever talent trees and try theorycraft builds: change descriptions, move talents, swap icons, share a link.">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">◆</span>
+      <span class="brand-name">Talent Lab</span>
+      <span class="brand-sub">theorycrafting for WoW Forever</span>
+    </div>
+    <nav id="classBar" class="class-bar" aria-label="Classes"></nav>
+  </header>
+
+  <div class="toolbar">
+    <div class="seg" role="group" aria-label="Mode">
+      <button id="modeBuild" class="seg-btn active" title="Spend points (B)">Build</button>
+      <button id="modeEdit" class="seg-btn" title="Edit talents (E)">Edit</button>
+    </div>
+
+    <div class="stats">
+      <label class="stat">Level
+        <input id="levelInput" type="number" min="10" max="80" value="60">
+      </label>
+      <div class="stat"><span class="stat-label">Points left</span> <b id="pointsLeft">51</b></div>
+      <div class="stat"><span class="stat-label">Level needed</span> <b id="levelNeeded">–</b></div>
+      <div class="stat"><span class="stat-label">Split</span> <b id="split">0/0/0</b></div>
+    </div>
+
+    <div class="actions">
+      <button id="btnUndo" title="Undo edit (Ctrl+Z)">↶</button>
+      <button id="btnRedo" title="Redo edit (Ctrl+Y)">↷</button>
+      <button id="btnResetBuild" title="Clear all spent points">Reset points</button>
+      <button id="btnShare" class="primary" title="Copy a link with this build and your edits">Copy link</button>
+      <div class="menu">
+        <button id="btnMore" aria-haspopup="true">More ▾</button>
+        <div id="moreMenu" class="menu-list" hidden>
+          <button data-act="save">Save theorycraft…</button>
+          <button data-act="saves">My saved theorycrafts…</button>
+          <hr>
+          <button data-act="copyText">Copy build as text</button>
+          <button data-act="copyChanges">Copy list of changes</button>
+          <hr>
+          <button data-act="export">Download class JSON (with edits)</button>
+          <button data-act="import">Import class JSON…</button>
+          <button data-act="revertBase">Use repo data again</button>
+          <hr>
+          <button data-act="resetEdits" class="danger">Discard all edits for this class</button>
+        </div>
+      </div>
+      <input id="fileInput" type="file" accept=".json,application/json" hidden>
+    </div>
+  </div>
+
+  <div id="editHint" class="edit-hint" hidden>
+    <b>Edit mode:</b> click a talent to edit it · click an empty slot to move the selected talent there (or create one if nothing is selected) ·
+    drag &amp; drop to move or swap · arrow keys nudge · Alt+click another talent to swap · Del deletes · Esc deselects
+  </div>
+
+  <main class="layout">
+    <div id="trees" class="trees"></div>
+    <aside id="editor" class="editor" hidden></aside>
+  </main>
+
+  <section id="changesPanel" class="changes" hidden>
+    <details>
+      <summary>Changes from original <span id="changesCount" class="pill">0</span></summary>
+      <ul id="changesList"></ul>
+    </details>
+  </section>
+
+  <div id="notice" class="notice" hidden></div>
+  <div id="tooltip" class="tooltip" hidden></div>
+  <div id="toast" class="toast" hidden></div>
+
+  <dialog id="iconDialog" class="dialog">
+    <form method="dialog" class="dialog-head">
+      <input id="iconSearch" type="search" placeholder="Search icons, or type any icon name / image URL" autocomplete="off">
+      <button value="cancel" aria-label="Close">✕</button>
+    </form>
+    <p class="dialog-note">Icons come from the Wowhead icon CDN — any in-game icon name works (e.g. <code>spell_shadow_shadowbolt</code>). You can also use a path to an image in your repo, like <code>icons/my_icon.png</code>.</p>
+    <div id="iconGrid" class="icon-grid"></div>
+  </dialog>
+
+  <dialog id="savesDialog" class="dialog">
+    <form method="dialog" class="dialog-head">
+      <h2>Saved theorycrafts</h2>
+      <button value="cancel" aria-label="Close">✕</button>
+    </form>
+    <ul id="savesList" class="saves-list"></ul>
+  </dialog>
+
+  <footer class="footer">
+    Talent data from <a href="https://talentsforever.com/" target="_blank" rel="noopener">talentsforever.com</a> (CC BY 4.0).
+    Icons via Wowhead's CDN. Unofficial fan tool, not affiliated with Blizzard.
+    Edits are stored in your browser.
+  </footer>
+
+  <script src="js/app.js"></script>
+</body>
+</html>
