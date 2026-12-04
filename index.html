@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Talent Lab — WoW Forever talent theorycrafting</title>
   <meta name="description" content="Edit WoW Forever talent trees and try theorycraft builds: change descriptions, move talents, swap icons, share a link.">
-  <link rel="stylesheet" href="css/style.css?v=3">
+  <link rel="stylesheet" href="css/style.css?v=4">
 </head>
 <body>
   <header class="topbar">
@@ -62,15 +62,7 @@
   </div>
 
   <main class="layout">
-    <div class="workspace">
-      <div id="trees" class="trees"></div>
-      <section id="abilities" class="abilities" hidden>
-        <h2>Abilities <small>every spell the class trains, shown at its highest rank — click one to edit it</small></h2>
-        <div id="abilityCols" class="ab-cols"></div>
-      </section>
-    </div>
-    <aside class="side">
-      <div id="editor" class="editor" hidden></div>
+    <aside class="side side-left">
       <section class="changes">
         <div class="changes-head">
           <h3>Changed from WoW Forever <span id="changesCount" class="pill">0</span></h3>
@@ -79,6 +71,16 @@
         <div id="changesSource" class="changes-source"></div>
         <ul id="changesList"></ul>
       </section>
+    </aside>
+    <div class="workspace">
+      <div id="trees" class="trees"></div>
+      <section id="abilities" class="abilities" hidden>
+        <h2>Abilities <small>every spell the class trains, at its highest rank — click a tab name to hide it, click an ability to edit it</small></h2>
+        <div id="abilityCols" class="ab-cols"></div>
+      </section>
+    </div>
+    <aside class="side side-right">
+      <div id="editor" class="editor" hidden></div>
     </aside>
   </main>
 
@@ -110,6 +112,6 @@
     Edits are stored in your browser.
   </footer>
 
-  <script src="js/app.js?v=3"></script>
+  <script src="js/app.js?v=4"></script>
 </body>
 </html>

@@ -18,7 +18,7 @@ const POINTS_PER_ROW = 5;
 const FIRST_TALENT_LEVEL = 10;
 const LS = 'talentlab2:';
 const T_FIELDS = ['name', 'max', 'row', 'col', 'icon', 'desc', 'req', 'passive'];
-const S_FIELDS = ['name', 'icon', 'rank', 'level', 'lines', 'desc', 'tab'];
+const S_FIELDS = ['name', 'icon', 'rank', 'level', 'lines', 'desc', 'tab', 'talent'];
 const ICON_RE = /^[a-z][a-z0-9]*_[a-z0-9_]+$/i;
 // The export has no icons for the General tab; use the usual in-game ones.
 const GENERAL_ICONS = {
@@ -662,12 +662,23 @@ function renderSpells() {
   sec.hidden = false;
   const editing = S.mode === 'edit';
   const tabs = S.spellTabs.length ? S.spellTabs : ['Abilities'];
+  const collapsed = new Set(store.get('collapsed:' + S.cls.id, []));
+  const toggle = name => {
+    collapsed.has(name) ? collapsed.delete(name) : collapsed.add(name);
+    store.set('collapsed:' + S.cls.id, [...collapsed]);
+    renderSpells();
+  };
   const cols = tabs.map((name, tabi) => {
     const list = S.spells.filter(s => (s.tab ?? 0) === tabi).sort((a, b) => (a.level ?? 99) - (b.level ?? 99) || a.name.localeCompare(b.name));
-    return h('div', { class: 'ab-col' },
-      h('h3', {}, name, h('span', { class: 'ab-count' }, String(list.length))),
-      h('div', { class: 'ab-list' }, ...list.map(renderSpellCard)),
-      editing ? h('button', { class: 'ab-add', onclick: () => createSpell(tabi) }, '+ Add ability') : null,
+    const shut = collapsed.has(name);
+    const changed = list.filter(spellEdited).length;
+    return h('div', { class: 'ab-col' + (shut ? ' shut' : '') },
+      h('button', { class: 'ab-head', title: shut ? 'Show' : 'Hide', onclick: () => toggle(name) },
+        h('span', { class: 'ab-caret' }, shut ? '▸' : '▾'), name,
+        h('span', { class: 'ab-count' }, String(list.length)),
+        changed ? h('span', { class: 'ab-changed', title: `${changed} changed` }, `● ${changed}`) : null),
+      shut ? null : h('div', { class: 'ab-list' }, ...list.map(renderSpellCard)),
+      editing && !shut ? h('button', { class: 'ab-add', onclick: () => createSpell(tabi) }, '+ Add ability') : null,
     );
   });
   $('#abilityCols').replaceChildren(...cols);
@@ -705,6 +716,46 @@ function deleteSpell(uid) {
   edit(() => { S.spells.splice(S.spells.indexOf(s), 1); S.sel = null; });
   toast(`Deleted ${s.name} — Ctrl+Z to undo`);
 }
+// Talent -> baseline ability; a blank talent takes its slot (anything that required it now requires the blank).
+function talentToBaseline(uid) {
+  const f = findTalent(uid);
+  if (!f) return;
+  const { t, tree, ti } = f;
+  const tabi = Math.max(0, S.spellTabs.indexOf(tree.name));
+  const blank = { uid: newUid('n'), oid: null, name: 'New Talent', max: 1, row: t.row, col: t.col, icon: FALLBACK_ICON, desc: ['Describe what this talent does.'], passive: true, req: t.req || null };
+  edit(() => {
+    const existing = S.spells.find(s => s.name === t.name);
+    if (existing) existing.talent = false;
+    else S.spells.push({
+      uid: newUid('sn'), oid: null, name: t.name, icon: t.icon, rank: t.max > 1 ? `Rank ${t.max}` : '',
+      level: null, lines: t.passive === false ? ['Instant'] : ['Passive'], desc: t.desc[t.desc.length - 1] || '', tab: tabi,
+    });
+    tree.talents.splice(tree.talents.indexOf(t), 1);
+    tree.talents.forEach(o => { if (o.req === t.name) o.req = blank.name; });
+    S.ranks.delete(uid);
+    tree.talents.push(blank);
+    S.sel = blank.uid;
+  });
+  toast(`${t.name} is now a baseline ability. Fill in the new talent in its slot.`, 3500);
+  setTimeout(() => { const n = $('#ed-name'); n?.focus(); n?.select(); }, 0);
+}
+
+// Ability -> talent in the matching tree's first free slot.
+function spellToTalent(uid) {
+  const s = findSpell(uid);
+  if (!s) return;
+  let ti = S.trees.findIndex(t => t.name === S.spellTabs[s.tab]);
+  if (ti < 0) ti = 0;
+  const tree = S.trees[ti];
+  if (!tree) return;
+  if (tree.talents.some(t => t.name === s.name)) return toast(`${tree.name} already has a talent called ${s.name}`);
+  const spot = freeSlot(tree);
+  if (!spot) return toast(`${tree.name} is full (7 × 4)`);
+  const t = { uid: newUid('n'), oid: null, name: s.name, max: 1, row: spot.r, col: spot.c, icon: s.icon, desc: [s.desc || ''], passive: false };
+  edit(() => { s.talent = true; tree.talents.push(t); S.sel = t.uid; });
+  toast(`${s.name} added to ${tree.name} at row ${spot.r}, column ${spot.c}. Drag it where you want it.`, 3500);
+}
+
 function revertSpell(uid) {
   const s = findSpell(uid);
   const b = s?.oid && S.baseSpellIdx.get(s.oid);
@@ -1009,6 +1060,7 @@ function renderTalentEditor(ed, { t, ti, tree }) {
     ) : null,
     h('div', { class: 'ed-buttons' },
       h('button', { onclick: () => duplicateTalent(t.uid) }, 'Duplicate'),
+      h('button', { onclick: () => talentToBaseline(t.uid), title: 'Move it to the abilities list and leave a new blank talent in this slot' }, 'Make baseline ability'),
       h('button', { class: 'danger', onclick: () => deleteTalent(t.uid) }, 'Delete talent'),
     ),
   ].filter(Boolean));
@@ -1110,11 +1162,89 @@ function renderRankText(t, onFocus) {
   );
 }
 
+// ---- ability stats: tooltip lines <-> structured fields
+const RESOURCES = ['Mana', 'Rage', 'Energy', 'Health', 'Focus'];
+function parseStats(lines) {
+  const st = { costType: '', cost: '', range: '', rangeMin: '', rangeMax: '', cast: '', castTime: '', cd: '', cdUnit: 'sec', extra: [] };
+  const parts = [];
+  for (const line of lines || []) for (const p of String(line).split(' | ')) if (p.trim()) parts.push(p.trim());
+  for (const p of parts) {
+    let m;
+    if (!st.costType && (m = p.match(/^(\d+(?:\.\d+)?)\s*(Mana|Rage|Energy|Health|Focus)$/i))) { st.cost = m[1]; st.costType = RESOURCES.find(r => r.toLowerCase() === m[2].toLowerCase()); }
+    else if (!st.costType && (m = p.match(/^(\d+(?:\.\d+)?)% of base mana$/i))) { st.cost = m[1]; st.costType = '% base mana'; }
+    else if (!st.range && /^melee range$/i.test(p)) st.range = 'melee';
+    else if (!st.range && /^unlimited range$/i.test(p)) st.range = 'unlimited';
+    else if (!st.range && (m = p.match(/^(?:(\d+)\s*-\s*)?(\d+)\s*yd range$/i))) { st.range = 'ranged'; st.rangeMin = m[1] || ''; st.rangeMax = m[2]; }
+    else if (!st.cast && /^instant( cast)?$/i.test(p)) st.cast = 'instant';
+    else if (!st.cast && /^passive$/i.test(p)) st.cast = 'passive';
+    else if (!st.cast && /^next melee$/i.test(p)) st.cast = 'next';
+    else if (!st.cast && /^channeled$/i.test(p)) st.cast = 'channel';
+    else if (!st.cast && (m = p.match(/^(\d+(?:\.\d+)?) sec cast$/i))) { st.cast = 'cast'; st.castTime = m[1]; }
+    else if (!st.cd && (m = p.match(/^(\d+(?:\.\d+)?) (sec|min|hr) cooldown$/i))) { st.cd = m[1]; st.cdUnit = m[2].toLowerCase(); }
+    else st.extra.push(p);
+  }
+  return st;
+}
+function statsToLines(st) {
+  const cost = st.costType && st.cost !== '' ? (st.costType === '% base mana' ? `${st.cost}% of base mana` : `${st.cost} ${st.costType}`) : '';
+  const range = st.range === 'melee' ? 'Melee Range' : st.range === 'unlimited' ? 'Unlimited range'
+    : st.range === 'ranged' && st.rangeMax !== '' ? `${st.rangeMin !== '' ? st.rangeMin + '-' : ''}${st.rangeMax} yd range` : '';
+  const cast = { instant: 'Instant', passive: 'Passive', next: 'Next melee', channel: 'Channeled', cast: st.castTime !== '' ? `${st.castTime} sec cast` : '' }[st.cast] || '';
+  const cd = st.cd !== '' && +st.cd > 0 ? `${st.cd} ${st.cdUnit} cooldown` : '';
+  const out = [];
+  const pair = (a, b) => (a && b ? `${a} | ${b}` : a || b);
+  if (cost || range) out.push(pair(cost, range));
+  if (cast || cd) out.push(pair(cast, cd));
+  return out.concat(st.extra.filter(Boolean));
+}
+
 function renderSpellEditor(ed, s) {
   const b = s.oid ? S.baseSpellIdx.get(s.oid) : null;
   const onFocus = () => (S.pendingSnap = snapshot());
   const inp = attrs => h('input', { onfocus: onFocus, ...attrs });
   const tabs = S.spellTabs.length ? S.spellTabs : ['Abilities'];
+  const st = parseStats(s.lines);
+  const commit = () => liveSpellField(s, 'lines', statsToLines(st));
+  const sel = (opts, cur, onChange) => h('select', { onfocus: onFocus, onchange: e => { flushPending(); onChange(e.target.value); } },
+    ...opts.map(([v, n]) => h('option', { value: v, selected: v === cur }, n)));
+  const num = (key, ph, show = true) => {
+    const n = inp({ type: 'number', min: 0, step: 'any', value: st[key], placeholder: ph, class: 'stat-num', oninput: e => { st[key] = e.target.value; commit(); } });
+    n.hidden = !show;
+    return n;
+  };
+
+  const costNum = num('cost', 'amount', !!st.costType);
+  const rangeMin = num('rangeMin', 'min', st.range === 'ranged');
+  const rangeMax = num('rangeMax', 'yd', st.range === 'ranged');
+  const castNum = num('castTime', 'sec', st.cast === 'cast');
+  const cdNum = num('cd', '0');
+  const statsGrid = h('div', { class: 'stats-grid' },
+    h('label', {}, 'Cost'), h('div', { class: 'stat-row' },
+      sel([['', 'No cost'], ...RESOURCES.map(r => [r, r]), ['% base mana', '% of base mana']], st.costType, v => { st.costType = v; costNum.hidden = !v; if (v && st.cost === '') { st.cost = '10'; costNum.value = '10'; } commit(); }),
+      costNum),
+    h('label', {}, 'Range'), h('div', { class: 'stat-row' },
+      sel([['', 'None / self'], ['melee', 'Melee'], ['ranged', 'Ranged'], ['unlimited', 'Unlimited']], st.range, v => {
+        st.range = v; rangeMin.hidden = rangeMax.hidden = v !== 'ranged';
+        if (v === 'ranged' && st.rangeMax === '') { st.rangeMax = '30'; rangeMax.value = '30'; }
+        commit();
+      }),
+      rangeMin, rangeMax),
+    h('label', {}, 'Cast'), h('div', { class: 'stat-row' },
+      sel([['', '—'], ['instant', 'Instant'], ['cast', 'Cast time'], ['channel', 'Channeled'], ['next', 'Next melee'], ['passive', 'Passive']], st.cast, v => {
+        st.cast = v; castNum.hidden = v !== 'cast';
+        if (v === 'cast' && st.castTime === '') { st.castTime = '1.5'; castNum.value = '1.5'; }
+        commit();
+      }),
+      castNum),
+    h('label', {}, 'Cooldown'), h('div', { class: 'stat-row' },
+      cdNum,
+      sel([['sec', 'sec'], ['min', 'min'], ['hr', 'hr']], st.cdUnit, v => { st.cdUnit = v; commit(); })),
+    h('label', {}, 'Other lines'), h('textarea', {
+      class: 'stat-extra', rows: 2, onfocus: onFocus, value: st.extra.join('\n'), placeholder: 'e.g. Requires Bows',
+      oninput: e => { st.extra = e.target.value.split('\n').map(x => x.trim()).filter(Boolean); commit(); },
+    }),
+  );
+
   ed.replaceChildren(...[
     h('h3', {}, s.oid ? 'Edit ability' : 'New ability', h('button', { class: 'small-btn', onclick: () => select(null) }, 'Close')),
     h('div', { class: 'ed-icon-row' },
@@ -1127,17 +1257,20 @@ function renderSpellEditor(ed, s) {
       h('label', { class: 'field' }, 'Rank', inp({ value: s.rank || '', placeholder: 'Rank 1', oninput: e => liveSpellField(s, 'rank', e.target.value) })),
       h('label', { class: 'field' }, 'Learned at level', inp({ type: 'number', min: 1, max: 60, value: s.level ?? '', oninput: e => liveSpellField(s, 'level', e.target.value ? +e.target.value : null) })),
     ),
-    h('label', { class: 'field' }, 'Tooltip lines — one per line, use " | " for the right-hand side (e.g. 15 Rage | 5 yd range)',
-      h('textarea', { onfocus: onFocus, rows: 3, value: (s.lines || []).join('\n'), oninput: e => liveSpellField(s, 'lines', e.target.value.split('\n').map(x => x.trimEnd()).filter(Boolean)) })),
-    h('label', { class: 'field' }, 'Description (highest rank)',
+    h('label', { class: 'field check' }, h('input', { type: 'checkbox', checked: !!s.talent, onchange: e => edit(() => { s.talent = e.target.checked; }, { editor: false }) }), 'Learned from a talent'),
+    h('div', { class: 'ed-section' },
+      h('div', { class: 'ed-section-title' }, 'Cost, range, cast, cooldown'),
+      statsGrid),
+    h('label', { class: 'field', style: { marginTop: '10px' } }, 'Description (highest rank)',
       h('textarea', { onfocus: onFocus, rows: 5, value: s.desc || '', oninput: e => liveSpellField(s, 'desc', e.target.value) })),
     b ? h('div', { class: 'ed-section' },
       h('div', { class: 'ed-section-title' }, 'talentsforever original',
         spellEdited(s) ? h('button', { class: 'small-btn', onclick: () => revertSpell(s.uid) }, 'Revert') : null),
-      h('div', { class: 'orig', html: `<b>${esc(b.name)}</b> ${esc(b.rank)}${b.level ? ` · level ${esc(b.level)}` : ''}<br>` +
+      h('div', { class: 'orig', html: `<b>${esc(b.name)}</b> ${esc(b.rank)}${b.level ? ` · level ${esc(b.level)}` : ''}${b.talent ? ' · from a talent' : ''}<br>` +
         (b.lines || []).map(esc).join('<br>') + (b.lines?.length ? '<br>' : '') + esc(b.desc) }),
     ) : null,
     h('div', { class: 'ed-buttons' },
+      h('button', { onclick: () => spellToTalent(s.uid), title: 'Add it as a talent in the matching tree' }, 'Make it a talent'),
       h('button', { class: 'danger', onclick: () => deleteSpell(s.uid) }, 'Delete ability'),
     ),
   ].filter(Boolean));
@@ -1233,6 +1366,7 @@ function describeChanges() {
     if ('level' in ch) bits.push(`level ${esc(b.level)} → ${esc(ch.level)}`);
     if ('lines' in ch) bits.push('tooltip lines changed');
     if ('tab' in ch) bits.push(`moved to ${esc(S.spellTabs[ch.tab])}`);
+    if ('talent' in ch) bits.push(ch.talent ? 'now from a talent' : '<b>now baseline</b>');
     if ('desc' in ch) bits.push('text changed');
     out.push({ kind: 'ability', uid: cur?.uid, icon: cur?.icon, title: b.name, sub: 'ability', html: bits.join(' · '),
       detail: 'desc' in ch ? { from: b.desc, to: ch.desc } : null });
