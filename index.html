@@ -25,7 +25,7 @@
 
     <div class="stats">
       <label class="stat">Level
-        <input id="levelInput" type="number" min="10" max="80" value="60">
+        <input id="levelInput" type="number" min="10" max="60" value="60">
       </label>
       <div class="stat"><span class="stat-label">Points left</span> <b id="pointsLeft">51</b></div>
       <div class="stat"><span class="stat-label">Level needed</span> <b id="levelNeeded">–</b></div>
@@ -44,11 +44,10 @@
           <button data-act="saves">My saved theorycrafts…</button>
           <hr>
           <button data-act="copyText">Copy build as text</button>
-          <button data-act="copyChanges">Copy list of changes</button>
           <hr>
           <button data-act="export">Download class JSON (with edits)</button>
           <button data-act="import">Import class JSON…</button>
-          <button data-act="revertBase">Use repo data again</button>
+          <button data-act="revertBase">Stop using imported file</button>
           <hr>
           <button data-act="resetEdits" class="danger">Discard all edits for this class</button>
         </div>
@@ -58,21 +57,30 @@
   </div>
 
   <div id="editHint" class="edit-hint" hidden>
-    <b>Edit mode:</b> click a talent to edit it · click an empty slot to move the selected talent there (or create one if nothing is selected) ·
-    drag &amp; drop to move or swap · arrow keys nudge · Alt+click another talent to swap · Del deletes · Esc deselects
+    <b>Edit mode:</b> click a talent or ability to edit it · click an empty slot to move the selected talent there (or add a new one) ·
+    drag &amp; drop to move or swap · arrow keys nudge · Del deletes · Esc deselects
   </div>
 
   <main class="layout">
-    <div id="trees" class="trees"></div>
-    <aside id="editor" class="editor" hidden></aside>
+    <div class="workspace">
+      <div id="trees" class="trees"></div>
+      <section id="abilities" class="abilities" hidden>
+        <h2>Abilities <small>every spell the class trains, shown at its highest rank — click one to edit it</small></h2>
+        <div id="abilityCols" class="ab-cols"></div>
+      </section>
+    </div>
+    <aside class="side">
+      <div id="editor" class="editor" hidden></div>
+      <section class="changes">
+        <div class="changes-head">
+          <h3>Changed from WoW Forever <span id="changesCount" class="pill">0</span></h3>
+          <button id="btnCopyChanges" class="small-btn" title="Copy the list as text">Copy</button>
+        </div>
+        <div id="changesSource" class="changes-source"></div>
+        <ul id="changesList"></ul>
+      </section>
+    </aside>
   </main>
-
-  <section id="changesPanel" class="changes" hidden>
-    <details>
-      <summary>Changes from original <span id="changesCount" class="pill">0</span></summary>
-      <ul id="changesList"></ul>
-    </details>
-  </section>
 
   <div id="notice" class="notice" hidden></div>
   <div id="tooltip" class="tooltip" hidden></div>
@@ -80,11 +88,12 @@
 
   <dialog id="iconDialog" class="dialog">
     <form method="dialog" class="dialog-head">
-      <input id="iconSearch" type="search" placeholder="Search icons, or type any icon name / image URL" autocomplete="off">
+      <input id="iconSearch" type="search" placeholder="Filter icons, e.g. shadow, fire, curse…" autocomplete="off">
       <button value="cancel" aria-label="Close">✕</button>
     </form>
-    <p class="dialog-note">Icons come from the Wowhead icon CDN — any in-game icon name works (e.g. <code>spell_shadow_shadowbolt</code>). You can also use a path to an image in your repo, like <code>icons/my_icon.png</code>.</p>
+    <div id="iconChips" class="chips"></div>
     <div id="iconGrid" class="icon-grid"></div>
+    <div class="dialog-foot"><span id="iconHover" class="icon-hover"></span><span id="iconCount"></span></div>
   </dialog>
 
   <dialog id="savesDialog" class="dialog">
@@ -96,7 +105,7 @@
   </dialog>
 
   <footer class="footer">
-    Talent data from <a href="https://talentsforever.com/" target="_blank" rel="noopener">talentsforever.com</a> (CC BY 4.0).
+    Talent and spell data from <a href="https://talentsforever.com/" target="_blank" rel="noopener">talentsforever.com</a> (CC BY 4.0), loaded live.
     Icons via Wowhead's CDN. Unofficial fan tool, not affiliated with Blizzard.
     Edits are stored in your browser.
   </footer>

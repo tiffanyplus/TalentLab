@@ -1,7 +1,9 @@
 /* Talent Lab — talent theorycrafting for WoW Forever.
- * Plain JS, no build step. Data format = talentsforever.com class export
- * (data/<class>.json). Edits are stored as a diff against that data, in
- * localStorage and (compressed) in share links.
+ * Plain JS, no build step.
+ * Data: talentsforever.com class export (data/<class>.json if present in the repo,
+ * otherwise loaded live from talentsforever.com/export/<class>.json).
+ * Edits are stored as a diff against that data, in localStorage and (compressed)
+ * in share links.
  */
 (() => {
 'use strict';
@@ -10,27 +12,39 @@
 const ICON_CDN = 'https://wow.zamimg.com/images/wow/icons/large/';
 const FALLBACK_ICON = 'inv_misc_questionmark';
 const REMOTE_EXPORT = id => `https://talentsforever.com/export/${id}.json`;
-const MIN_ROWS = 7;
-const MIN_COLS = 4;
+const ROWS = 7;               // hard grid limit
+const COLS = 4;
 const POINTS_PER_ROW = 5;
 const FIRST_TALENT_LEVEL = 10;
-const LS = 'talentlab:';
-const EDIT_FIELDS = ['name', 'max', 'row', 'col', 'icon', 'desc', 'req', 'passive'];
+const LS = 'talentlab2:';
+const T_FIELDS = ['name', 'max', 'row', 'col', 'icon', 'desc', 'req', 'passive'];
+const S_FIELDS = ['name', 'icon', 'rank', 'level', 'lines', 'desc', 'tab'];
+const ICON_RE = /^[a-z][a-z0-9]*_[a-z0-9_]+$/i;
+// The export has no icons for the General tab; use the usual in-game ones.
+const GENERAL_ICONS = {
+  'Attack': 'inv_sword_04', 'Throw': 'ability_throw', 'Shoot': 'ability_shootwand', 'Shoot Wand': 'ability_shootwand',
+  'Shoot Bow': 'inv_weapon_bow_08', 'Shoot Crossbow': 'inv_weapon_crossbow_02', 'Shoot Gun': 'inv_weapon_rifle_01',
+  'Dual Wield': 'ability_dualwield', 'Armor Proficiency': 'inv_chest_plate01', 'Block': 'ability_defend',
+  'Dodge': 'spell_nature_invisibilty', 'Parry': 'ability_parry', 'Languages': 'inv_misc_book_09',
+};
 
 // ---------------------------------------------------------------- state
 const S = {
   classes: [],
-  cls: null,          // class meta {id,name,...}
-  raw: null,          // raw JSON of the class (base)
-  base: [],           // normalized base trees
-  trees: [],          // working trees (base + edits)
-  ranks: new Map(),   // uid -> rank
+  cls: null,
+  raw: null, source: '',
+  base: [], baseIdx: new Map(),          // talents
+  trees: [],
+  baseSpells: [], baseSpellIdx: new Map(), // abilities
+  spells: [], spellTabs: [],
+  ranks: new Map(),
   mode: 'build',
-  sel: null,          // selected talent uid (edit mode)
+  sel: null,
   level: 60,
   undo: [], redo: [],
-  iconPool: new Set(),
+  classIcons: new Set(),
   pendingSnap: null,
+  jsonCache: new Map(),
 };
 
 // ---------------------------------------------------------------- utils
@@ -40,8 +54,10 @@ const clone = o => (o === undefined ? undefined : JSON.parse(JSON.stringify(o)))
 const norm = v => (v === undefined || v === '' ? null : v);
 const same = (a, b) => JSON.stringify(norm(a)) === JSON.stringify(norm(b));
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const newUid = () => 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+const newUid = p => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const isSpellUid = u => !!u && (u.startsWith('s:') || u.startsWith('sn'));
+const oidTree = oid => +oid.slice(0, oid.indexOf(':'));
 
 function h(tag, attrs = {}, ...kids) {
   const e = document.createElement(tag);
@@ -86,8 +102,7 @@ const store = {
   del(k) { try { localStorage.removeItem(LS + k); } catch {} },
 };
 
-// base64url + deflate for share links
-const b64u = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const b64u = buf => { let s = ''; const a = new Uint8Array(buf); for (let i = 0; i < a.length; i++) s += String.fromCharCode(a[i]); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
 const unb64u = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
 async function pack(obj) {
   const json = JSON.stringify(obj);
@@ -102,23 +117,22 @@ async function unpack(s) {
   return JSON.parse(await new Response(stream).text());
 }
 
-// ---------------------------------------------------------------- data
-function classKeyOf(json) {
+// ---------------------------------------------------------------- data: talents
+function className(json) {
   const c = json?.class;
-  if (typeof c === 'string') return c.toLowerCase();
-  if (c && typeof c === 'object') return String(c.id || c.slug || c.name || '').toLowerCase();
-  return '';
+  if (typeof c === 'string') return c;
+  return c?.name || c?.id || '';
 }
+function classKeyOf(json) { return className(json).toLowerCase(); }
 
 function normalize(json) {
   const trees = json?.talents?.trees || json?.trees || [];
   return trees.map((t, ti) => ({
     name: t.name || `Tree ${ti + 1}`,
     icon: t.icon || null,
-    bg: t.bg || null,
-    talents: (t.talents || []).map((x, i) => {
+    talents: (t.talents || []).map(x => {
       const n = clone(x);
-      n.uid = n.oid = `${ti}-${i}`;
+      n.uid = n.oid = `${ti}:${x.name}`;
       n.max = +n.max || 1;
       n.row = +n.row || 1;
       n.col = +n.col || 1;
@@ -128,39 +142,97 @@ function normalize(json) {
   }));
 }
 
-function baseTalent(oid) {
-  const [ti, i] = oid.split('-').map(Number);
-  return S.base[ti]?.talents[i];
+// ---------------------------------------------------------------- data: abilities
+// Builds one entry per spell (highest rank) from the export's spellbook + spell_desc.
+function normalizeSpells(json) {
+  if (Array.isArray(json?._talentlab_spells)) {
+    S.spellTabs = json._talentlab_spell_tabs || [];
+    return json._talentlab_spells.map(s => ({ ...clone(s), uid: 's:' + s.name, oid: s.name }));
+  }
+  const sb = json?.spellbook;
+  if (!sb) { S.spellTabs = []; return []; }
+  const cname = className(json);
+  const sd = json.spell_desc || {};
+  const tabs = (sb.tabs || []).map(t => ({ name: t.name, spells: t.spells || [] }));
+  if (Array.isArray(sb.general) && sb.general.length) tabs.push({ name: 'General', spells: sb.general });
+  const fromTalent = new Set(sb.talents || []);
+  const rankNum = r => parseInt(String(r).replace(/\D+/g, ''), 10) || 0;
+  const out = [], seen = new Set();
+  tabs.forEach((tab, tabi) => {
+    const byName = new Map();
+    for (const entry of tab.spells) {
+      const [name, rank = ''] = Array.isArray(entry) ? entry : [entry, ''];
+      if (!byName.has(name)) byName.set(name, []);
+      byName.get(name).push(rank || '');
+    }
+    for (const [name, ranks] of byName) {
+      if (seen.has(name)) continue;
+      seen.add(name);
+      const top = [...ranks].sort((a, b) => rankNum(a) - rankNum(b)).pop();
+      const info = sd[`${cname}|${name}|${top}`] || {};
+      const lvls = sb.levels?.[name];
+      const level = Array.isArray(lvls) && lvls.length ? lvls[lvls.length - 1] : (parseInt(String(info.lv || '').replace(/\D+/g, ''), 10) || null);
+      out.push({
+        uid: 's:' + name, oid: name, name, tab: tabi,
+        rank: top || '', level,
+        icon: sb.icons?.[name] || GENERAL_ICONS[name] || FALLBACK_ICON,
+        lines: (info.l || []).map(p => Array.isArray(p) ? (p[1] ? `${p[0]} | ${p[1]}` : p[0]) : String(p)).filter(Boolean),
+        desc: info.d || '',
+        school: info.sc || '',
+        talent: fromTalent.has(name),
+      });
+    }
+  });
+  S.spellTabs = tabs.map(t => t.name);
+  return out;
 }
 
+// ---------------------------------------------------------------- diff
 function computeDiff() {
-  const d = { trees: {}, t: {}, add: [], del: [] };
+  const d = { trees: {}, t: {}, add: [], del: [], sp: {}, spadd: [], spdel: [] };
   S.trees.forEach((tree, ti) => {
     const b = S.base[ti];
     if (b && (tree.name !== b.name || tree.icon !== b.icon)) d.trees[ti] = { name: tree.name, icon: tree.icon };
   });
   const present = new Set();
   S.trees.forEach((tree, ti) => tree.talents.forEach(t => {
-    if (t.oid) {
+    if (t.oid && S.baseIdx.has(t.oid)) {
       present.add(t.oid);
-      const b = baseTalent(t.oid);
+      const b = S.baseIdx.get(t.oid);
       const ch = {};
-      for (const f of EDIT_FIELDS) if (!same(t[f], b[f])) ch[f] = norm(clone(t[f]));
-      if (ti !== +t.oid.split('-')[0]) ch.tree = ti;
+      for (const f of T_FIELDS) if (!same(t[f], b[f])) ch[f] = norm(clone(t[f]));
+      if (ti !== oidTree(t.oid)) ch.tree = ti;
       if (Object.keys(ch).length) d.t[t.oid] = ch;
     } else {
       const a = { tree: ti, uid: t.uid };
-      for (const f of EDIT_FIELDS) if (t[f] != null) a[f] = clone(t[f]);
+      for (const f of T_FIELDS) if (t[f] != null) a[f] = clone(t[f]);
       d.add.push(a);
     }
   }));
-  S.base.forEach(tree => tree.talents.forEach(t => { if (!present.has(t.oid)) d.del.push(t.oid); }));
+  for (const oid of S.baseIdx.keys()) if (!present.has(oid)) d.del.push(oid);
+
+  const sPresent = new Set();
+  S.spells.forEach(s => {
+    if (s.oid && S.baseSpellIdx.has(s.oid)) {
+      sPresent.add(s.oid);
+      const b = S.baseSpellIdx.get(s.oid);
+      const ch = {};
+      for (const f of S_FIELDS) if (!same(s[f], b[f])) ch[f] = norm(clone(s[f]));
+      if (Object.keys(ch).length) d.sp[s.oid] = ch;
+    } else {
+      const a = { uid: s.uid };
+      for (const f of S_FIELDS) if (s[f] != null) a[f] = clone(s[f]);
+      d.spadd.push(a);
+    }
+  });
+  for (const oid of S.baseSpellIdx.keys()) if (!sPresent.has(oid)) d.spdel.push(oid);
+
   for (const k of Object.keys(d)) if (!Object.keys(d[k]).length) delete d[k];
   return d;
 }
 
 function applyDiff(base, d = {}) {
-  const trees = base.map(t => ({ name: t.name, icon: t.icon, bg: t.bg, talents: [] }));
+  const trees = base.map(t => ({ name: t.name, icon: t.icon, talents: [] }));
   for (const [ti, v] of Object.entries(d.trees || {})) if (trees[ti]) Object.assign(trees[ti], v);
   const del = new Set(d.del || []);
   base.forEach((bt, ti) => bt.talents.forEach(t => {
@@ -173,19 +245,43 @@ function applyDiff(base, d = {}) {
   }));
   (d.add || []).forEach(a => {
     const n = clone(a); delete n.tree;
-    n.oid = null; n.uid = a.uid || newUid();
-    n.max = +n.max || 1; n.row = +n.row || 1; n.col = +n.col || 1;
+    n.oid = null; n.uid = a.uid || newUid('n');
+    n.max = +n.max || 1; n.row = clamp(+n.row || 1, 1, ROWS); n.col = clamp(+n.col || 1, 1, COLS);
     if (!Array.isArray(n.desc)) n.desc = [n.desc || ''];
     (trees[a.tree] || trees[0])?.talents.push(n);
   });
   return trees;
 }
 
+function applySpellDiff(base, d = {}) {
+  const del = new Set(d.spdel || []);
+  const out = [];
+  for (const s of base) {
+    if (del.has(s.oid)) continue;
+    const n = { ...clone(s), ...clone(d.sp?.[s.oid] || {}) };
+    for (const k of Object.keys(n)) if (n[k] === null && k !== 'level') delete n[k];
+    if (!Array.isArray(n.lines)) n.lines = [];
+    out.push(n);
+  }
+  for (const a of d.spadd || []) {
+    const n = clone(a);
+    n.oid = null; n.uid = a.uid || newUid('sn');
+    if (!Array.isArray(n.lines)) n.lines = [];
+    n.tab = +n.tab || 0;
+    out.push(n);
+  }
+  return out;
+}
+
 function isEdited(t) {
-  if (!t.oid) return true;
-  const b = baseTalent(t.oid);
-  if (!b) return true;
-  return EDIT_FIELDS.some(f => !same(t[f], b[f])) || +t.oid.split('-')[0] !== treeIndexOf(t.uid);
+  if (!t.oid || !S.baseIdx.has(t.oid)) return true;
+  const b = S.baseIdx.get(t.oid);
+  return T_FIELDS.some(f => !same(t[f], b[f])) || oidTree(t.oid) !== treeIndexOf(t.uid);
+}
+function spellEdited(s) {
+  if (!s.oid || !S.baseSpellIdx.has(s.oid)) return true;
+  const b = S.baseSpellIdx.get(s.oid);
+  return S_FIELDS.some(f => !same(s[f], b[f]));
 }
 
 function findTalent(uid) {
@@ -195,22 +291,24 @@ function findTalent(uid) {
   }
   return null;
 }
+const findSpell = uid => S.spells.find(s => s.uid === uid) || null;
 const treeIndexOf = uid => findTalent(uid)?.ti ?? -1;
 const talentAt = (tree, row, col, exceptUid) => tree.talents.find(t => t.row === row && t.col === col && t.uid !== exceptUid);
 const byName = (tree, name) => name ? tree.talents.find(t => t.name === name) : null;
 
 function gridSize() {
-  let rows = MIN_ROWS, cols = MIN_COLS;
+  let rows = ROWS, cols = COLS;
   for (const tree of S.trees) for (const t of tree.talents) { rows = Math.max(rows, t.row); cols = Math.max(cols, t.col); }
-  if (S.mode === 'edit') rows += 1; // room to grow
   return { rows, cols };
 }
 
-function collectIcons(trees) {
-  for (const tree of trees) {
-    if (tree.icon) S.iconPool.add(tree.icon);
-    for (const t of tree.talents) if (t.icon) S.iconPool.add(t.icon);
-  }
+function collectIcons(json, set) {
+  const walk = o => {
+    if (typeof o === 'string') { if (o.length < 80 && ICON_RE.test(o) && !o.includes(' ')) set.add(o.toLowerCase()); }
+    else if (Array.isArray(o)) o.forEach(walk);
+    else if (o && typeof o === 'object') for (const [k, v] of Object.entries(o)) { if (k !== 'spell_desc' && k !== '_readme') walk(v); }
+  };
+  walk(json);
 }
 
 async function fetchJson(url) {
@@ -232,15 +330,12 @@ function reqOk(tree, t) {
   const r = byName(tree, t.req);
   return !r || rank(r) >= r.max;
 }
-
 function canAdd(tree, t) {
   return rank(t) < t.max && totalSpent() < pointCap() && treeSpent(tree) >= rowNeed(t.row) && reqOk(tree, t);
 }
-
 function treeValid(tree) {
   return tree.talents.every(t => !rank(t) || (spentBelow(tree, t.row) >= rowNeed(t.row) && reqOk(tree, t)));
 }
-
 function canRemove(tree, t) {
   const r = rank(t);
   if (!r) return false;
@@ -249,8 +344,6 @@ function canRemove(tree, t) {
   S.ranks.set(t.uid, r);
   return ok;
 }
-
-// After structural edits: drop points that are no longer legal.
 function prune() {
   for (const [uid, r] of S.ranks) {
     const f = findTalent(uid);
@@ -266,7 +359,6 @@ function prune() {
   }
 }
 
-// Build string: per tree, talents sorted by row/col, one base36 digit per talent.
 const sorted = tree => [...tree.talents].sort((a, b) => a.row - b.row || a.col - b.col || (a.uid > b.uid ? 1 : -1));
 function encodeBuild() {
   const parts = S.trees.map(tree => sorted(tree).map(t => rank(t).toString(36)).join('').replace(/0+$/, ''));
@@ -285,7 +377,7 @@ function decodeBuild(str) {
   prune();
 }
 
-// ---------------------------------------------------------------- persistence
+// ---------------------------------------------------------------- persistence + undo
 function saveEdits() {
   if (!S.cls) return;
   const d = computeDiff();
@@ -296,7 +388,6 @@ function saveBuild() {
   store.set('build:' + S.cls.id, encodeBuild());
   store.set('level', S.level);
 }
-
 function snapshot() { return JSON.stringify(computeDiff()); }
 function pushUndo(snap = snapshot()) {
   S.undo.push(snap);
@@ -306,109 +397,106 @@ function pushUndo(snap = snapshot()) {
 }
 function restore(snap) {
   const build = encodeBuild();
-  S.trees = applyDiff(S.base, JSON.parse(snap));
+  const d = JSON.parse(snap);
+  S.trees = applyDiff(S.base, d);
+  S.spells = applySpellDiff(S.baseSpells, d);
   decodeBuild(build);
-  if (S.sel && !findTalent(S.sel)) S.sel = null;
+  if (S.sel && !findTalent(S.sel) && !findSpell(S.sel)) S.sel = null;
   afterEdit(true);
 }
 function undo() { if (!S.undo.length) return; S.redo.push(snapshot()); restore(S.undo.pop()); toast('Undone'); }
 function redo() { if (!S.redo.length) return; S.undo.push(snapshot()); restore(S.redo.pop()); toast('Redone'); }
 function updateUndoButtons() { $('#btnUndo').disabled = !S.undo.length; $('#btnRedo').disabled = !S.redo.length; }
 
-// Wrap a structural edit with undo + save + re-render.
-function edit(fn, { editor = true } = {}) {
-  pushUndo();
-  fn();
-  afterEdit(editor);
-}
+function edit(fn, { editor = true } = {}) { pushUndo(); fn(); afterEdit(editor); }
 function afterEdit(rerenderEditor = true) {
   prune();
   saveEdits(); saveBuild();
   renderTrees();
+  renderSpells();
   if (rerenderEditor) renderEditor();
   renderChanges();
   updateUndoButtons();
 }
+function flushPending() { if (S.pendingSnap) { pushUndo(S.pendingSnap); S.pendingSnap = null; } }
 
 // ---------------------------------------------------------------- class loading
 async function loadClasses() {
   try { S.classes = await fetchJson('data/classes.json'); }
   catch (e) {
-    showNotice(`<h2>Can't load data/classes.json</h2>
-      <p>${esc(e.message)}</p>
+    showNotice(`<h2>Can't load data/classes.json</h2><p>${esc(e.message)}</p>
       <p>If you opened <code>index.html</code> straight from disk, browsers block loading the data files.
-      Run a local server instead (for example <code>npx serve</code> or <code>python -m http.server</code> in the repo folder),
-      or open the GitHub Pages site.</p>`);
+      Run a local server instead (<code>npx serve</code> or <code>python -m http.server</code>), or open the GitHub Pages site.</p>`);
     return false;
   }
   renderClassBar();
   return true;
 }
 
+// Order: imported file (browser only) → data/<id>.json in the repo → live talentsforever.com export.
 async function getClassJson(id) {
+  if (S.jsonCache.has(id)) return S.jsonCache.get(id);
+  let res;
   const custom = store.get('base:' + id);
-  if (custom) return { json: custom, source: 'imported' };
-  try { return { json: await fetchJson(`data/${id}.json`), source: 'repo' }; }
-  catch (e) { return { json: null, error: e }; }
+  if (custom) res = { json: custom, source: 'imported file' };
+  else {
+    try { res = { json: await fetchJson(`data/${id}.json`), source: 'repo snapshot' }; }
+    catch {
+      try { res = { json: await fetchJson(REMOTE_EXPORT(id)), source: 'talentsforever.com (live)' }; }
+      catch (e) { res = { json: null, error: e }; }
+    }
+  }
+  if (res.json) S.jsonCache.set(id, res);
+  return res;
 }
 
 async function selectClass(id, { build = null, diff = null } = {}) {
   const meta = S.classes.find(c => c.id === id) || { id, name: id };
-  const { json, error, source } = await getClassJson(id);
   S.cls = meta;
   store.set('lastClass', id);
   renderClassBar();
+  const { json, error, source } = await getClassJson(id);
+  if (S.cls !== meta) return; // user clicked another class meanwhile
   if (!json) {
-    S.trees = []; S.base = []; S.raw = null;
-    renderTrees(); renderEditor(); renderChanges(); updateStats();
-    showNotice(`<h2>No talent data for ${esc(meta.name)} yet</h2>
-      <p>The repo doesn't have <code>data/${esc(id)}.json</code> (${esc(error?.message || 'missing')}).</p>
-      <p>To fill it, run the <b>Update talent data</b> action on GitHub (Actions tab → Update talent data → Run workflow),
-      or run <code>node tools/fetch-data.mjs</code> locally and commit the <code>data</code> folder.</p>
-      <p><button id="tryRemote" class="primary">Try loading straight from talentsforever.com</button>
-         <button id="tryImport">Import a JSON file…</button></p>
-      <p class="muted">The direct load only works if that site allows cross-site requests.</p>`);
-    $('#tryRemote')?.addEventListener('click', async () => {
-      try {
-        const j = await fetchJson(REMOTE_EXPORT(id));
-        store.set('base:' + id, j);
-        toast('Loaded from talentsforever.com');
-        selectClass(id);
-      } catch (e) { toast('Direct load blocked: ' + e.message, 4000); }
-    });
-    $('#tryImport')?.addEventListener('click', () => $('#fileInput').click());
+    S.trees = []; S.base = []; S.spells = []; S.baseSpells = []; S.raw = null;
+    renderAll();
+    showNotice(`<h2>Couldn't load ${esc(meta.name)}</h2>
+      <p>No <code>data/${esc(id)}.json</code> in the repo, and loading it from talentsforever.com failed (${esc(error?.message || 'unknown error')}).</p>
+      <p>Check your connection and reload, or use More → Import class JSON.</p>`);
     return;
   }
   hideNotice();
-  S.raw = json;
+  S.raw = json; S.source = source;
   S.base = normalize(json);
+  S.baseIdx = new Map(S.base.flatMap(t => t.talents.map(x => [x.oid, x])));
+  S.baseSpells = normalizeSpells(json);
+  S.baseSpellIdx = new Map(S.baseSpells.map(s => [s.oid, s]));
   const d = diff || store.get('edits:' + id) || {};
   S.trees = applyDiff(S.base, d);
-  collectIcons(S.base);
+  S.spells = applySpellDiff(S.baseSpells, d);
+  S.classIcons = new Set(); collectIcons(json, S.classIcons);
   S.undo = []; S.redo = []; S.sel = null;
   decodeBuild(build ?? store.get('build:' + id, ''));
   if (diff) saveEdits();
   saveBuild();
-  if (source === 'imported') toast(`${meta.name}: using imported data (More → Use repo data again to switch back)`, 3500);
   renderAll();
 }
 
 // ---------------------------------------------------------------- rendering
 function renderAll() {
   document.body.classList.toggle('mode-edit', S.mode === 'edit');
-  document.body.classList.toggle('show-edited', true);
   $('#modeBuild').classList.toggle('active', S.mode === 'build');
   $('#modeEdit').classList.toggle('active', S.mode === 'edit');
   $('#editHint').hidden = S.mode !== 'edit';
   renderTrees();
+  renderSpells();
   renderEditor();
   renderChanges();
   updateUndoButtons();
 }
 
 function renderClassBar() {
-  const bar = $('#classBar');
-  bar.replaceChildren(...S.classes.map(c => h('button', {
+  $('#classBar').replaceChildren(...S.classes.map(c => h('button', {
     class: 'class-btn' + (S.cls?.id === c.id ? ' active' : ''),
     style: { '--cc': c.color || '' },
     title: c.name,
@@ -417,18 +505,16 @@ function renderClassBar() {
 }
 
 function updateStats() {
-  const spent = totalSpent(), cap = pointCap();
-  const left = cap - spent;
+  const spent = totalSpent(), left = pointCap() - spent;
   const pl = $('#pointsLeft');
   pl.textContent = left; pl.classList.toggle('over', left < 0);
   $('#levelNeeded').textContent = spent ? spent + FIRST_TALENT_LEVEL - 1 : '–';
   $('#split').textContent = S.trees.map(treeSpent).join('/') || '0/0/0';
-  $$('.tree').forEach((el, i) => { const p = $('.tree-pts', el); if (p && S.trees[i]) p.textContent = treeSpent(S.trees[i]); });
 }
 
 function renderTrees() {
   const wrap = $('#trees');
-  document.body.classList.toggle('has-sel', !!S.sel);
+  document.body.classList.toggle('has-sel', !!S.sel && !isSpellUid(S.sel));
   const { rows, cols } = gridSize();
   wrap.style.setProperty('--rows', rows);
   wrap.style.setProperty('--cols', cols);
@@ -438,9 +524,10 @@ function renderTrees() {
 }
 
 function renderTree(tree, ti, rows, cols) {
+  const editing = S.mode === 'edit';
   const head = h('div', { class: 'tree-head' },
-    iconImg(tree.icon, S.mode === 'edit' ? { title: 'Click to change tree icon', style: { cursor: 'pointer' }, onclick: () => pickIcon(tree.icon, ic => edit(() => { tree.icon = ic; }, { editor: false })) } : {}),
-    S.mode === 'edit'
+    iconImg(tree.icon, editing ? { title: 'Change tree icon', class: 'clickable', onclick: () => pickIcon(tree.icon, ic => edit(() => { tree.icon = ic; }, { editor: false })) } : {}),
+    editing
       ? h('input', {
           class: 'tree-name-input', value: tree.name,
           onfocus: () => (S.pendingSnap = snapshot()),
@@ -448,7 +535,7 @@ function renderTree(tree, ti, rows, cols) {
         })
       : h('span', { class: 'tree-name' }, tree.name),
     h('span', { class: 'tree-pts' }, String(treeSpent(tree))),
-    S.mode === 'build' ? h('button', {
+    !editing ? h('button', {
       class: 'tree-reset', title: 'Reset this tree',
       onclick: () => { tree.talents.forEach(t => S.ranks.delete(t.uid)); saveBuild(); renderTrees(); },
     }, '↺') : null,
@@ -456,14 +543,12 @@ function renderTree(tree, ti, rows, cols) {
 
   const grid = h('div', { class: 'grid', 'data-tree': ti });
   grid.innerHTML = '<svg class="arrows" xmlns="http://www.w3.org/2000/svg"></svg>';
-
   const seen = new Set();
   for (let r = 1; r <= rows; r++) for (let c = 1; c <= cols; c++) {
     const here = tree.talents.filter(t => t.row === r && t.col === c);
-    if (!here.length) { grid.append(renderEmpty(ti, r, c)); continue; }
+    if (!here.length) { grid.append(renderEmpty(ti, r, c, r > ROWS || c > COLS)); continue; }
     here.forEach((t, k) => { grid.append(renderTalent(tree, ti, t, k > 0)); seen.add(t.uid); });
   }
-  // talents outside the visible grid (shouldn't happen, but don't lose them)
   tree.talents.filter(t => !seen.has(t.uid)).forEach(t => grid.append(renderTalent(tree, ti, t, true)));
 
   const sec = h('section', { class: 'tree', 'data-tree': ti }, head, grid);
@@ -471,11 +556,11 @@ function renderTree(tree, ti, rows, cols) {
   return sec;
 }
 
-function renderEmpty(ti, row, col) {
-  const s = h('div', { class: 'slot empty', 'data-tree': ti, 'data-row': row, 'data-col': col, style: { gridRow: row, gridColumn: col } });
-  if (S.mode === 'edit') {
+function renderEmpty(ti, row, col, outside) {
+  const s = h('div', { class: 'slot empty' + (outside ? ' outside' : ''), 'data-tree': ti, 'data-row': row, 'data-col': col, style: { gridRow: row, gridColumn: col } });
+  if (S.mode === 'edit' && !outside) {
     s.addEventListener('click', () => {
-      if (S.sel) moveTalent(S.sel, ti, row, col);
+      if (S.sel && !isSpellUid(S.sel)) moveTalent(S.sel, ti, row, col);
       else createTalent(ti, row, col);
     });
     s.addEventListener('dblclick', () => createTalent(ti, row, col));
@@ -493,9 +578,8 @@ function talentState(tree, t) {
 
 function renderTalent(tree, ti, t, collide) {
   const state = S.mode === 'build' ? talentState(tree, t) : '';
-  const edited = isEdited(t);
   const b = h('button', {
-    class: ['slot', 'talent', state, edited && 'edited', !t.oid && 'new-talent', S.sel === t.uid && 'selected', collide && 'collide'].filter(Boolean).join(' '),
+    class: ['slot', 'talent', state, isEdited(t) && 'edited', !t.oid && 'new-talent', S.sel === t.uid && 'selected', collide && 'collide'].filter(Boolean).join(' '),
     style: { gridRow: t.row, gridColumn: t.col },
     'data-uid': t.uid,
     draggable: S.mode === 'edit',
@@ -505,26 +589,18 @@ function renderTalent(tree, ti, t, collide) {
     h('span', { class: 'rank' }, `${rank(t)}/${t.max}`),
     h('span', { class: 'badge-edited', title: t.oid ? 'Edited' : 'New talent' }),
   );
-
-  b.addEventListener('mouseenter', e => showTooltip(t, e.currentTarget));
+  b.addEventListener('mouseenter', e => showTalentTip(t, e.currentTarget));
   b.addEventListener('mouseleave', hideTooltip);
 
   if (S.mode === 'build') {
-    b.addEventListener('click', e => {
-      if (e.shiftKey) return removePoint(tree, t, b);
-      addPoint(tree, t, b);
-    });
-    b.addEventListener('contextmenu', e => { e.preventDefault(); removePoint(tree, t, b); });
-    // touch: long-press shows tooltip without spending
+    b.addEventListener('click', e => (e.shiftKey ? removePoint(tree, t) : addPoint(tree, t)));
+    b.addEventListener('contextmenu', e => { e.preventDefault(); removePoint(tree, t); });
     let timer;
-    b.addEventListener('touchstart', () => { timer = setTimeout(() => { b.dataset.held = 1; showTooltip(t, b); }, 450); }, { passive: true });
+    b.addEventListener('touchstart', () => { timer = setTimeout(() => { b.dataset.held = 1; showTalentTip(t, b); }, 450); }, { passive: true });
     b.addEventListener('touchend', e => { clearTimeout(timer); if (b.dataset.held) { e.preventDefault(); delete b.dataset.held; } });
   } else {
     b.addEventListener('click', e => {
-      if ((e.altKey || e.ctrlKey || e.metaKey) && S.sel && S.sel !== t.uid) {
-        const other = findTalent(S.sel);
-        if (other) return moveTalent(S.sel, ti, t.row, t.col);
-      }
+      if ((e.altKey || e.ctrlKey || e.metaKey) && S.sel && S.sel !== t.uid && findTalent(S.sel)) return moveTalent(S.sel, ti, t.row, t.col);
       select(S.sel === t.uid ? null : t.uid);
     });
     b.addEventListener('dragstart', e => {
@@ -544,7 +620,7 @@ function addDropHandlers(node, ti, row, col) {
   node.addEventListener('drop', e => {
     e.preventDefault(); node.classList.remove('drop-target');
     const uid = e.dataTransfer.getData('text/plain');
-    if (uid) moveTalent(uid, ti, row, col);
+    if (uid && !isSpellUid(uid)) moveTalent(uid, ti, row, col);
   });
 }
 
@@ -556,53 +632,89 @@ function drawArrows() {
   const cx = c => (c - 1) * (cell + gx) + cell / 2;
   const cy = r => (r - 1) * (cell + gy) + cell / 2;
   const half = cell / 2 + 2;
-
   $$('.grid').forEach(grid => {
-    const tree = S.trees[+grid.dataset.tree];
+    const ti = grid.dataset.tree;
+    const tree = S.trees[+ti];
     const svg = $('svg.arrows', grid);
     if (!tree || !svg) return;
     let paths = '';
     for (const t of tree.talents) {
       const r = byName(tree, t.req);
       if (!r) continue;
-      let d;
       const x1 = cx(r.col), y1 = cy(r.row), x2 = cx(t.col), y2 = cy(t.row);
-      if (r.col === t.col) d = `M${x1},${y1 + (y2 > y1 ? half : -half)} L${x2},${y2 + (y2 > y1 ? -half - 4 : half + 4)}`;
-      else if (r.row === t.row) d = `M${x1 + (x2 > x1 ? half : -half)},${y1} L${x2 + (x2 > x1 ? -half - 4 : half + 4)},${y2}`;
-      else d = `M${x1 + (x2 > x1 ? half : -half)},${y1} L${x2},${y1} L${x2},${y2 + (y2 > y1 ? -half - 4 : half + 4)}`;
-      const cls = S.mode === 'edit' ? 'edit' : (rank(r) >= r.max ? 'ok' : '');
-      paths += `<path class="${cls}" d="${d}" marker-end="url(#ah-${cls || 'off'}-${grid.dataset.tree})"/>`;
+      const down = y2 > y1, right = x2 > x1;
+      let d;
+      if (r.col === t.col) d = `M${x1},${y1 + (down ? half : -half)} L${x2},${y2 + (down ? -half - 4 : half + 4)}`;
+      else if (r.row === t.row) d = `M${x1 + (right ? half : -half)},${y1} L${x2 + (right ? -half - 4 : half + 4)},${y2}`;
+      else d = `M${x1 + (right ? half : -half)},${y1} L${x2},${y1} L${x2},${y2 + (down ? -half - 4 : half + 4)}`;
+      const cls = S.mode === 'edit' ? 'edit' : (rank(r) >= r.max ? 'ok' : 'off');
+      paths += `<path class="${cls}" d="${d}" marker-end="url(#ah-${cls}-${ti})"/>`;
     }
-    const ti = grid.dataset.tree;
-    const marker = (id, color) => `<marker id="ah-${id}-${ti}" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="${color}" stroke="none"/></marker>`;
+    const marker = (id, color) => `<marker id="ah-${id}-${ti}" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="${color}"/></marker>`;
     svg.innerHTML = `<defs>${marker('off', '#6b6b6b')}${marker('ok', '#f2c94c')}${marker('edit', '#c77dff')}</defs>${paths}`;
   });
 }
 
-// ---------------------------------------------------------------- tooltip
-function showTooltip(t, anchor) {
-  const f = findTalent(t.uid);
-  if (!f) return;
-  const { tree } = f;
-  const r = rank(t);
+// ---------------------------------------------------------------- abilities
+function renderSpells() {
+  const sec = $('#abilities');
+  if (!S.spells.length && !S.baseSpells.length) { sec.hidden = true; return; }
+  sec.hidden = false;
+  const editing = S.mode === 'edit';
+  const tabs = S.spellTabs.length ? S.spellTabs : ['Abilities'];
+  const cols = tabs.map((name, tabi) => {
+    const list = S.spells.filter(s => (s.tab ?? 0) === tabi).sort((a, b) => (a.level ?? 99) - (b.level ?? 99) || a.name.localeCompare(b.name));
+    return h('div', { class: 'ab-col' },
+      h('h3', {}, name, h('span', { class: 'ab-count' }, String(list.length))),
+      h('div', { class: 'ab-list' }, ...list.map(renderSpellCard)),
+      editing ? h('button', { class: 'ab-add', onclick: () => createSpell(tabi) }, '+ Add ability') : null,
+    );
+  });
+  $('#abilityCols').replaceChildren(...cols);
+}
+
+function renderSpellCard(s) {
+  const card = h('button', {
+    class: ['ab-card', spellEdited(s) && 'edited', !s.oid && 'new-talent', S.sel === s.uid && 'selected'].filter(Boolean).join(' '),
+    'data-uid': s.uid,
+  },
+    h('span', { class: 'ab-icon' }, iconImg(s.icon), h('span', { class: 'badge-edited' })),
+    h('span', { class: 'ab-text' },
+      h('span', { class: 'ab-name' }, s.name, s.talent ? h('span', { class: 'ab-tag' }, 'talent') : null),
+      h('span', { class: 'ab-meta' }, [s.rank, s.level ? `Lv ${s.level}` : null].filter(Boolean).join(' · ') || ' '),
+      s.desc ? h('span', { class: 'ab-desc' }, s.desc) : null,
+    ),
+  );
+  card.addEventListener('mouseenter', () => showSpellTip(s, card));
+  card.addEventListener('mouseleave', hideTooltip);
+  card.addEventListener('click', () => {
+    if (S.mode !== 'edit') setMode('edit');
+    select(S.sel === s.uid ? null : s.uid);
+  });
+  return card;
+}
+
+function createSpell(tab) {
+  const s = { uid: newUid('sn'), oid: null, name: 'New Ability', icon: FALLBACK_ICON, rank: 'Rank 1', level: 60, lines: ['100 Mana | 30 yd range', 'Instant'], desc: 'Describe what this ability does.', tab };
+  edit(() => { S.spells.push(s); S.sel = s.uid; });
+  setTimeout(() => { const n = $('#ed-name'); n?.focus(); n?.select(); }, 0);
+}
+function deleteSpell(uid) {
+  const s = findSpell(uid);
+  if (!s) return;
+  edit(() => { S.spells.splice(S.spells.indexOf(s), 1); S.sel = null; });
+  toast(`Deleted ${s.name} — Ctrl+Z to undo`);
+}
+function revertSpell(uid) {
+  const s = findSpell(uid);
+  const b = s?.oid && S.baseSpellIdx.get(s.oid);
+  if (!b) return;
+  edit(() => { for (const f of S_FIELDS) s[f] = clone(b[f]); });
+}
+
+// ---------------------------------------------------------------- tooltips
+function placeTip(anchor) {
   const tip = $('#tooltip');
-  const lines = [];
-  lines.push(`<div class="tt-name">${esc(t.name)}</div>`);
-  lines.push(`<div class="tt-rank">Rank ${r}/${t.max}${t.passive === false ? ' · Active ability' : ''}</div>`);
-  if (S.mode === 'build') {
-    if (treeSpent(tree) < rowNeed(t.row) && r < t.max) lines.push(`<div class="tt-req">Requires ${rowNeed(t.row)} points in ${esc(tree.name)}</div>`);
-    const req = byName(tree, t.req);
-    if (req && rank(req) < req.max) lines.push(`<div class="tt-req">Requires ${req.max} point${req.max > 1 ? 's' : ''} in ${esc(req.name)}</div>`);
-  } else if (t.req) lines.push(`<div class="tt-rank">Requires: ${esc(t.req)}</div>`);
-  const cur = t.desc[Math.max(0, r - 1)] ?? '';
-  lines.push(`<div class="tt-desc">${esc(cur)}</div>`);
-  if (r > 0 && r < t.max) lines.push(`<div class="tt-next">Next rank:</div><div class="tt-desc">${esc(t.desc[r] ?? '')}</div>`);
-  if (S.mode === 'build') {
-    if (canAdd(tree, t)) lines.push('<div class="tt-hint">Click to learn</div>');
-    if (r && canRemove(tree, t)) lines.push('<div class="tt-hint" style="color:#aaa">Right-click to unlearn</div>');
-  }
-  if (isEdited(t)) lines.push(`<div class="tt-edited">${t.oid ? '● Edited from original' : '● New talent'}</div>`);
-  tip.innerHTML = lines.join('');
   tip.hidden = false;
   const a = anchor.getBoundingClientRect();
   const tr = tip.getBoundingClientRect();
@@ -612,43 +724,85 @@ function showTooltip(t, anchor) {
   tip.style.left = Math.max(8, x) + 'px';
   tip.style.top = Math.max(8, y) + 'px';
 }
+
+function showTalentTip(t, anchor) {
+  const f = findTalent(t.uid);
+  if (!f) return;
+  const { tree } = f;
+  const r = rank(t);
+  const L = [];
+  L.push(`<div class="tt-name">${esc(t.name)}</div>`);
+  L.push(`<div class="tt-rank">Rank ${r}/${t.max}${t.passive === false ? ' · Active ability' : ''}</div>`);
+  if (S.mode === 'build') {
+    if (treeSpent(tree) < rowNeed(t.row) && r < t.max) L.push(`<div class="tt-req">Requires ${rowNeed(t.row)} points in ${esc(tree.name)}</div>`);
+    const req = byName(tree, t.req);
+    if (req && rank(req) < req.max) L.push(`<div class="tt-req">Requires ${req.max} point${req.max > 1 ? 's' : ''} in ${esc(req.name)}</div>`);
+  } else if (t.req) L.push(`<div class="tt-rank">Requires: ${esc(t.req)}</div>`);
+  L.push(`<div class="tt-desc">${esc(t.desc[Math.max(0, r - 1)] ?? '')}</div>`);
+  if (r > 0 && r < t.max) L.push(`<div class="tt-next">Next rank:</div><div class="tt-desc">${esc(t.desc[r] ?? '')}</div>`);
+  if (S.mode === 'build') {
+    if (canAdd(tree, t)) L.push('<div class="tt-hint">Click to learn</div>');
+    if (r && canRemove(tree, t)) L.push('<div class="tt-hint" style="color:#aaa">Right-click to unlearn</div>');
+  }
+  if (isEdited(t)) L.push(`<div class="tt-edited">${t.oid ? '● Changed from talentsforever' : '● New talent'}</div>`);
+  $('#tooltip').innerHTML = L.join('');
+  placeTip(anchor);
+}
+
+function showSpellTip(s, anchor) {
+  const L = [];
+  L.push(`<div class="tt-row"><span class="tt-name">${esc(s.name)}</span><span class="tt-rank">${esc(s.rank || '')}</span></div>`);
+  for (const line of s.lines || []) {
+    const [l, r] = String(line).split(' | ');
+    L.push(`<div class="tt-row"><span>${esc(l)}</span><span>${esc(r || '')}</span></div>`);
+  }
+  if (s.desc) L.push(`<div class="tt-desc">${esc(s.desc)}</div>`);
+  if (s.level) L.push(`<div class="tt-rank">Highest rank learned at level ${esc(s.level)}</div>`);
+  if (s.talent) L.push('<div class="tt-rank">Comes from a talent</div>');
+  if (spellEdited(s)) L.push(`<div class="tt-edited">${s.oid ? '● Changed from talentsforever' : '● New ability'}</div>`);
+  if (S.mode === 'build') L.push('<div class="tt-hint" style="color:#aaa">Click to edit</div>');
+  $('#tooltip').innerHTML = L.join('');
+  placeTip(anchor);
+}
 function hideTooltip() { $('#tooltip').hidden = true; }
 
 // ---------------------------------------------------------------- build actions
-function addPoint(tree, t, node) {
+function refreshTip(t) { const n = $(`.talent[data-uid="${CSS.escape(t.uid)}"]`); if (n) showTalentTip(t, n); }
+function addPoint(tree, t) {
   if (!canAdd(tree, t)) return;
   S.ranks.set(t.uid, rank(t) + 1);
-  saveBuild(); renderTrees();
-  const n = $(`.talent[data-uid="${CSS.escape(t.uid)}"]`);
-  if (n) showTooltip(t, n);
+  saveBuild(); renderTrees(); refreshTip(t);
 }
 function removePoint(tree, t) {
   if (!canRemove(tree, t)) return;
   const r = rank(t) - 1;
   if (r) S.ranks.set(t.uid, r); else S.ranks.delete(t.uid);
-  saveBuild(); renderTrees();
-  const n = $(`.talent[data-uid="${CSS.escape(t.uid)}"]`);
-  if (n) showTooltip(t, n);
+  saveBuild(); renderTrees(); refreshTip(t);
 }
 
-// ---------------------------------------------------------------- edit actions
+// ---------------------------------------------------------------- talent edit actions
 function select(uid) {
   S.sel = uid;
   hideTooltip();
   renderTrees();
+  renderSpells();
   renderEditor();
+  if (uid) {
+    const ed = $('#editor');
+    if (ed.getBoundingClientRect().top > innerHeight || ed.getBoundingClientRect().bottom < 0) ed.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
 }
 
 function moveTalent(uid, ti, row, col) {
   const f = findTalent(uid);
   if (!f) return;
+  if (row < 1 || row > ROWS || col < 1 || col > COLS) return toast(`Talent grid is ${ROWS} rows × ${COLS} columns`);
   const { t, ti: fromTi } = f;
   if (fromTi === ti && t.row === row && t.col === col) return;
   edit(() => {
-    const dest = S.trees[ti];
-    const occupant = talentAt(dest, row, col, uid);
-    if (occupant) { // swap
-      if (fromTi !== ti) { moveBetweenTrees(occupant, ti, fromTi); }
+    const occupant = talentAt(S.trees[ti], row, col, uid);
+    if (occupant) {
+      if (fromTi !== ti) moveBetweenTrees(occupant, ti, fromTi);
       occupant.row = t.row; occupant.col = t.col;
     }
     if (fromTi !== ti) moveBetweenTrees(t, fromTi, ti);
@@ -660,7 +814,6 @@ function moveBetweenTrees(t, from, to) {
   const src = S.trees[from], dst = S.trees[to];
   src.talents.splice(src.talents.indexOf(t), 1);
   dst.talents.push(t);
-  // requirement names only resolve inside a tree
   if (t.req && !byName(dst, t.req)) t.req = null;
   src.talents.forEach(o => { if (o.req === t.name) o.req = null; });
 }
@@ -668,14 +821,19 @@ function moveBetweenTrees(t, from, to) {
 function nudge(dr, dc) {
   const f = findTalent(S.sel);
   if (!f) return;
-  const { cols } = gridSize();
-  const row = Math.max(1, f.t.row + dr);
-  const col = clamp(f.t.col + dc, 1, Math.max(cols, MIN_COLS));
+  const row = f.t.row + dr, col = f.t.col + dc;
+  if (row < 1 || row > ROWS || col < 1 || col > COLS) return;
   moveTalent(S.sel, f.ti, row, col);
 }
 
+function freeSlot(tree, fromRow = 1) {
+  for (let r = fromRow; r <= ROWS; r++) for (let c = 1; c <= COLS; c++) if (!talentAt(tree, r, c)) return { r, c };
+  for (let r = 1; r < fromRow; r++) for (let c = 1; c <= COLS; c++) if (!talentAt(tree, r, c)) return { r, c };
+  return null;
+}
+
 function createTalent(ti, row, col) {
-  const t = { uid: newUid(), oid: null, name: 'New Talent', max: 1, row, col, icon: FALLBACK_ICON, desc: ['Describe what this talent does.'], passive: true };
+  const t = { uid: newUid('n'), oid: null, name: 'New Talent', max: 1, row, col, icon: FALLBACK_ICON, desc: ['Describe what this talent does.'], passive: true };
   edit(() => { S.trees[ti].talents.push(t); S.sel = t.uid; });
   setTimeout(() => { const n = $('#ed-name'); n?.focus(); n?.select(); }, 0);
 }
@@ -695,33 +853,26 @@ function deleteTalent(uid) {
 function duplicateTalent(uid) {
   const f = findTalent(uid);
   if (!f) return;
-  const { rows, cols } = gridSize();
-  let spot = null;
-  for (let r = f.t.row; r <= rows && !spot; r++) for (let c = 1; c <= cols && !spot; c++) if (!talentAt(f.tree, r, c)) spot = { r, c };
-  if (!spot) spot = { r: rows, c: 1 };
-  const n = { ...clone(f.t), uid: newUid(), oid: null, name: f.t.name + ' (copy)', row: spot.r, col: spot.c, req: null };
+  const spot = freeSlot(f.tree, f.t.row);
+  if (!spot) return toast('This tree is full (7 × 4)');
+  const n = { ...clone(f.t), uid: newUid('n'), oid: null, name: f.t.name + ' (copy)', row: spot.r, col: spot.c, req: null };
   edit(() => { f.tree.talents.push(n); S.sel = n.uid; });
 }
 
 function revertTalent(uid) {
   const f = findTalent(uid);
-  if (!f?.t.oid) return;
-  const b = baseTalent(f.t.oid);
-  const bti = +f.t.oid.split('-')[0];
+  if (!f?.t.oid || !S.baseIdx.has(f.t.oid)) return;
+  const b = S.baseIdx.get(f.t.oid);
+  const bti = oidTree(f.t.oid);
   edit(() => {
-    for (const k of EDIT_FIELDS) f.t[k] = clone(b[k]);
+    for (const k of T_FIELDS) f.t[k] = clone(b[k]);
     if (f.ti !== bti) moveBetweenTrees(f.t, f.ti, bti);
     const occ = talentAt(S.trees[bti], f.t.row, f.t.col, uid);
-    if (occ) { // original slot is taken now: push occupant to first free slot
-      const { rows, cols } = gridSize();
-      outer: for (let r = 1; r <= rows + 1; r++) for (let c = 1; c <= cols; c++) if (!talentAt(S.trees[bti], r, c)) { occ.row = r; occ.col = c; break outer; }
-    }
+    if (occ) { const spot = freeSlot(S.trees[bti]); if (spot) { occ.row = spot.r; occ.col = spot.c; } }
   });
 }
 
-// Live field edits (typing): one undo step per focus session.
-function flushPending() { if (S.pendingSnap) { pushUndo(S.pendingSnap); S.pendingSnap = null; } }
-function liveField(t, key, value, opts = {}) {
+function liveTalentField(t, key, value, opts = {}) {
   flushPending();
   if (key === 'name') {
     const tree = findTalent(t.uid).tree;
@@ -733,15 +884,21 @@ function liveField(t, key, value, opts = {}) {
   renderTrees();
   renderChanges();
 }
+function liveSpellField(s, key, value) {
+  flushPending();
+  s[key] = value;
+  saveEdits();
+  renderSpells();
+  renderChanges();
+}
 
-// Rank template: "Increases damage by {2/4/6}%" -> one line per rank.
+// "Increases damage by {2/4/6}%" -> one text per rank
 function expandTemplate(tpl, max) {
   return Array.from({ length: max }, (_, i) => tpl.replace(/\{([^{}]+)\}/g, (_, g) => {
     const parts = g.split('/');
     return parts[Math.min(i, parts.length - 1)].trim();
   }));
 }
-// Best-effort reverse: turn per-rank texts back into a {a/b/c} template.
 function guessTemplate(desc) {
   if (desc.length < 2) return desc[0] || '';
   const all = desc.map(x => String(x).split(/(\d+(?:\.\d+)?)/));
@@ -756,32 +913,37 @@ function guessTemplate(desc) {
   return out;
 }
 
+// ---------------------------------------------------------------- editor panel
 function renderEditor() {
   const ed = $('#editor');
-  if (S.mode !== 'edit' || !S.trees.length) { ed.hidden = true; return; }
+  if (S.mode !== 'edit' || !S.cls || (!S.trees.length && !S.spells.length)) { ed.hidden = true; return; }
   ed.hidden = false;
-  const f = S.sel && findTalent(S.sel);
-  if (!f) {
-    ed.replaceChildren(
-      h('h3', {}, 'Talent editor'),
-      h('div', { class: 'empty-msg', html: `Select a talent to edit its name, ranks, text and icon.<br><br>
-        Click an <b>empty slot</b> to create a new talent there.<br>
-        Drag talents between slots or trees to move them; dropping on another talent swaps them.<br><br>
-        <b>Shortcuts</b> (with a talent selected): arrow keys move it · Delete removes it · Ctrl+D duplicates · Esc deselects · Ctrl+Z / Ctrl+Y undo / redo.` }),
-    );
-    return;
-  }
-  const { t, ti, tree } = f;
-  const b = t.oid ? baseTalent(t.oid) : null;
+  const spell = isSpellUid(S.sel) && findSpell(S.sel);
+  const f = !spell && S.sel && findTalent(S.sel);
+  if (spell) return renderSpellEditor(ed, spell);
+  if (f) return renderTalentEditor(ed, f);
+  ed.replaceChildren(
+    h('h3', {}, 'Editor'),
+    h('div', { class: 'empty-msg', html: `Click a talent or an ability to edit it.<br>
+      Click an <b>empty slot</b> to add a talent there (the grid is ${ROWS} rows × ${COLS} columns).<br>
+      Drag talents to move them; dropping on another talent swaps them.<br><br>
+      <b>Shortcuts</b> with a talent selected: arrow keys move it · Delete removes it · Ctrl+D duplicates · Esc deselects · Ctrl+Z / Ctrl+Y undo / redo.` }),
+  );
+}
+
+function iconField(current, onPick) {
+  return h('button', { class: 'ed-icon-btn', title: 'Choose an icon', onclick: () => pickIcon(current, onPick) },
+    iconImg(current, { class: 'ed-icon' }),
+    h('span', {}, 'Change icon'));
+}
+
+function renderTalentEditor(ed, { t, ti, tree }) {
+  const b = t.oid ? S.baseIdx.get(t.oid) : null;
   const onFocus = () => (S.pendingSnap = snapshot());
-  const inp = (attrs) => h('input', { onfocus: onFocus, ...attrs });
+  const inp = attrs => h('input', { onfocus: onFocus, ...attrs });
 
-  const iconBtn = iconImg(t.icon, { class: 'ed-icon', title: 'Pick an icon', onclick: () => pickIcon(t.icon, ic => edit(() => { t.icon = ic; })) });
-
-  const reqSelect = h('select', {
-    onfocus: onFocus,
-    onchange: e => { liveField(t, 'req', e.target.value || null, { prune: true }); },
-  }, h('option', { value: '' }, '— none —'),
+  const reqSelect = h('select', { onchange: e => edit(() => { t.req = e.target.value || null; }, { editor: false }) },
+    h('option', { value: '' }, '— none —'),
     ...tree.talents.filter(o => o !== t).sort((a, c) => a.row - c.row || a.col - c.col)
       .map(o => h('option', { value: o.name, selected: o.name === t.req }, `${o.name} (row ${o.row})`)));
 
@@ -789,130 +951,222 @@ function renderEditor() {
     onchange: e => moveTalent(t.uid, +e.target.value, t.row, t.col),
   }, ...S.trees.map((tr, i) => h('option', { value: i, selected: i === ti }, tr.name)));
 
-  const numField = (label, key, min, max, onSet) => h('label', { class: 'field' }, label, inp({
-    type: 'number', min, max, value: t[key],
-    onchange: e => { const v = clamp(parseInt(e.target.value, 10) || min, min, max); e.target.value = v; onSet(v); },
-  }));
+  const numSelect = (label, cur, max, onSet) => h('label', { class: 'field' }, label,
+    h('select', { onchange: e => onSet(+e.target.value) },
+      ...Array.from({ length: max }, (_, i) => h('option', { value: i + 1, selected: cur === i + 1 }, String(i + 1)))));
 
-  const descBox = h('div');
-  const renderDescs = () => {
-    descBox.replaceChildren(...Array.from({ length: t.max }, (_, i) => h('label', { class: 'field' }, `Rank ${i + 1}`,
-      h('textarea', {
-        onfocus: onFocus, value: t.desc[i] ?? '',
-        oninput: e => { const d = t.desc.slice(); d[i] = e.target.value; liveField(t, 'desc', d); },
-      }))));
-  };
-  renderDescs();
-
-  const tplInput = inp({ placeholder: 'e.g. Increases damage by {2/4/6/8/10}%.', value: '' });
+  const descBox = h('div', {}, ...Array.from({ length: t.max }, (_, i) => h('label', { class: 'field' }, `Rank ${i + 1}`,
+    h('textarea', {
+      onfocus: onFocus, value: t.desc[i] ?? '',
+      oninput: e => { const d = t.desc.slice(); d[i] = e.target.value; liveTalentField(t, 'desc', d); },
+    }))));
+  const tplInput = inp({ placeholder: 'e.g. Increases damage by {2/4/6/8/10}%.' });
 
   ed.replaceChildren(...[
     h('h3', {}, t.oid ? 'Edit talent' : 'New talent', h('button', { class: 'small-btn', onclick: () => select(null), title: 'Esc' }, 'Close')),
-    h('div', { class: 'ed-icon-row' }, iconBtn,
-      h('div', { class: 'grow' },
-        h('label', { class: 'field', style: { margin: 0 } }, 'Name', inp({ id: 'ed-name', value: t.name, oninput: e => liveField(t, 'name', e.target.value) })),
-        h('label', { class: 'field', style: { margin: 0 } }, 'Icon name or image URL',
-          inp({ value: t.icon || '', list: 'iconList', onchange: e => { edit(() => { t.icon = e.target.value.trim() || FALLBACK_ICON; }); } })),
-      )),
+    h('div', { class: 'ed-icon-row' },
+      iconField(t.icon, ic => edit(() => { t.icon = ic; })),
+      h('label', { class: 'field grow' }, 'Name', inp({ id: 'ed-name', value: t.name, oninput: e => liveTalentField(t, 'name', e.target.value) })),
+    ),
     h('div', { class: 'row-fields' },
       h('label', { class: 'field' }, 'Tree', treeSelect),
-      numField('Row', 'row', 1, 12, v => moveTalent(t.uid, ti, v, t.col)),
-      numField('Col', 'col', 1, 6, v => moveTalent(t.uid, ti, t.row, v)),
-      numField('Ranks', 'max', 1, 9, v => edit(() => {
+      numSelect('Row', t.row, ROWS, v => moveTalent(t.uid, ti, v, t.col)),
+      numSelect('Column', t.col, COLS, v => moveTalent(t.uid, ti, t.row, v)),
+      numSelect('Ranks', t.max, 9, v => edit(() => {
         t.max = v;
         const d = t.desc.slice(0, v);
         while (d.length < v) d.push(d[d.length - 1] ?? '');
         t.desc = d;
       })),
     ),
-    h('label', { class: 'field' }, 'Requires (talent must be maxed)', reqSelect),
-    h('label', { class: 'field check' }, h('input', { type: 'checkbox', checked: t.passive !== false, onchange: e => edit(() => { t.passive = e.target.checked; }, { editor: false }) }), 'Passive (uncheck for an active ability)'),
-
+    h('label', { class: 'field' }, 'Requires (that talent must be maxed)', reqSelect),
+    h('label', { class: 'field check' }, h('input', { type: 'checkbox', checked: t.passive !== false, onchange: e => edit(() => { t.passive = e.target.checked; }, { editor: false }) }), 'Passive (untick for an active ability)'),
     h('div', { class: 'ed-section' },
-      h('div', { class: 'ed-section-title' }, 'Description per rank',
+      h('div', { class: 'ed-section-title' }, 'Text per rank',
         h('button', { class: 'small-btn', title: 'Turn the rank texts into a {a/b/c} template', onclick: () => { tplInput.value = guessTemplate(t.desc); tplInput.focus(); } }, 'Make template')),
       h('label', { class: 'field' }, 'Quick fill — write once, use {a/b/c} for numbers that change per rank',
         h('div', { class: 'template-row' }, tplInput,
-          h('button', { onclick: () => { if (!tplInput.value.trim()) return; edit(() => { t.desc = expandTemplate(tplInput.value, t.max); }); } }, 'Fill'))),
+          h('button', { onclick: () => { if (tplInput.value.trim()) edit(() => { t.desc = expandTemplate(tplInput.value, t.max); }); } }, 'Fill'))),
       descBox,
     ),
-
     b ? h('div', { class: 'ed-section' },
-      h('div', { class: 'ed-section-title' }, 'Original',
-        isEdited(t) ? h('button', { class: 'small-btn', onclick: () => revertTalent(t.uid) }, 'Revert talent') : null),
+      h('div', { class: 'ed-section-title' }, 'talentsforever original',
+        isEdited(t) ? h('button', { class: 'small-btn', onclick: () => revertTalent(t.uid) }, 'Revert') : null),
       h('div', { class: 'orig', html:
-        `<b>${esc(b.name)}</b> — ${esc(S.base[+t.oid.split('-')[0]].name)}, row ${b.row} col ${b.col}, ${b.max} rank${b.max > 1 ? 's' : ''}${b.req ? `, requires ${esc(b.req)}` : ''}<br>` +
-        b.desc.map((d, i) => `<span style="color:#777">${i + 1}.</span> ${esc(d)}`).join('<br>') +
-        (b.classic?.text ? `<br><br><span style="color:#777">Classic:</span> ${esc(b.classic.text)}` : '') }),
+        `<b>${esc(b.name)}</b> — ${esc(S.base[oidTree(t.oid)].name)}, row ${b.row} col ${b.col}, ${b.max} rank${b.max > 1 ? 's' : ''}${b.req ? `, requires ${esc(b.req)}` : ''}<br>` +
+        b.desc.map((d, i) => `<span class="dim">${i + 1}.</span> ${esc(d)}`).join('<br>') +
+        (b.classic?.text ? `<br><br><span class="dim">Classic:</span> ${esc(b.classic.text)}` : '') }),
     ) : null,
-
     h('div', { class: 'ed-buttons' },
       h('button', { onclick: () => duplicateTalent(t.uid) }, 'Duplicate'),
       h('button', { class: 'danger', onclick: () => deleteTalent(t.uid) }, 'Delete talent'),
     ),
   ].filter(Boolean));
+}
 
-  // datalist of known icons for quick typing
-  let dl = $('#iconList');
-  if (!dl) { dl = h('datalist', { id: 'iconList' }); document.body.append(dl); }
-  if (dl.childElementCount !== S.iconPool.size) dl.replaceChildren(...[...S.iconPool].sort().map(i => h('option', { value: i })));
+function renderSpellEditor(ed, s) {
+  const b = s.oid ? S.baseSpellIdx.get(s.oid) : null;
+  const onFocus = () => (S.pendingSnap = snapshot());
+  const inp = attrs => h('input', { onfocus: onFocus, ...attrs });
+  const tabs = S.spellTabs.length ? S.spellTabs : ['Abilities'];
+  ed.replaceChildren(...[
+    h('h3', {}, s.oid ? 'Edit ability' : 'New ability', h('button', { class: 'small-btn', onclick: () => select(null) }, 'Close')),
+    h('div', { class: 'ed-icon-row' },
+      iconField(s.icon, ic => edit(() => { s.icon = ic; })),
+      h('label', { class: 'field grow' }, 'Name', inp({ id: 'ed-name', value: s.name, oninput: e => liveSpellField(s, 'name', e.target.value) })),
+    ),
+    h('div', { class: 'row-fields three' },
+      h('label', { class: 'field' }, 'Spellbook tab', h('select', { onchange: e => edit(() => { s.tab = +e.target.value; }, { editor: false }) },
+        ...tabs.map((n, i) => h('option', { value: i, selected: i === s.tab }, n)))),
+      h('label', { class: 'field' }, 'Rank', inp({ value: s.rank || '', placeholder: 'Rank 1', oninput: e => liveSpellField(s, 'rank', e.target.value) })),
+      h('label', { class: 'field' }, 'Learned at level', inp({ type: 'number', min: 1, max: 60, value: s.level ?? '', oninput: e => liveSpellField(s, 'level', e.target.value ? +e.target.value : null) })),
+    ),
+    h('label', { class: 'field' }, 'Tooltip lines — one per line, use " | " for the right-hand side (e.g. 15 Rage | 5 yd range)',
+      h('textarea', { onfocus: onFocus, rows: 3, value: (s.lines || []).join('\n'), oninput: e => liveSpellField(s, 'lines', e.target.value.split('\n').map(x => x.trimEnd()).filter(Boolean)) })),
+    h('label', { class: 'field' }, 'Description (highest rank)',
+      h('textarea', { onfocus: onFocus, rows: 5, value: s.desc || '', oninput: e => liveSpellField(s, 'desc', e.target.value) })),
+    b ? h('div', { class: 'ed-section' },
+      h('div', { class: 'ed-section-title' }, 'talentsforever original',
+        spellEdited(s) ? h('button', { class: 'small-btn', onclick: () => revertSpell(s.uid) }, 'Revert') : null),
+      h('div', { class: 'orig', html: `<b>${esc(b.name)}</b> ${esc(b.rank)}${b.level ? ` · level ${esc(b.level)}` : ''}<br>` +
+        (b.lines || []).map(esc).join('<br>') + (b.lines?.length ? '<br>' : '') + esc(b.desc) }),
+    ) : null,
+    h('div', { class: 'ed-buttons' },
+      h('button', { class: 'danger', onclick: () => deleteSpell(s.uid) }, 'Delete ability'),
+    ),
+  ].filter(Boolean));
 }
 
 // ---------------------------------------------------------------- icon picker
+let allIconsPromise = null;
+function loadAllIcons() {
+  if (!allIconsPromise) allIconsPromise = (async () => {
+    const set = new Set();
+    await Promise.all(S.classes.map(async c => {
+      const { json } = await getClassJson(c.id);
+      if (json) collectIcons(json, set);
+    }));
+    return set;
+  })();
+  return allIconsPromise;
+}
+
 function pickIcon(current, onPick) {
   const dlg = $('#iconDialog');
   const search = $('#iconSearch');
   const grid = $('#iconGrid');
+  const chips = $('#iconChips');
+  const label = $('#iconHover');
+  let filter = 'class';
+  let pool = { class: [...S.classIcons].sort(), all: null };
   search.value = '';
+  label.textContent = current || '';
+
+  const groups = [
+    ['class', `${S.cls?.name || 'This class'}`],
+    ['all', 'All classes'],
+    ['spell', 'spell_'],
+    ['ability', 'ability_'],
+    ['inv', 'inv_ (items)'],
+  ];
+  const drawChips = () => chips.replaceChildren(...groups.map(([k, n]) => h('button', {
+    type: 'button', class: 'chip' + (filter === k ? ' active' : ''),
+    onclick: () => { filter = k; drawChips(); draw(); },
+  }, n)));
+
   const draw = () => {
-    const q = search.value.trim().toLowerCase();
-    let list = [...S.iconPool].sort();
-    if (q) list = list.filter(i => i.toLowerCase().includes(q));
-    const items = list.slice(0, 600);
-    if (q && !S.iconPool.has(q)) items.unshift(q); // allow any typed name / URL
-    grid.replaceChildren(...items.map(ic => h('button', {
-      type: 'button', title: ic,
-      onclick: () => { S.iconPool.add(ic); dlg.close(); onPick(ic); },
+    let list = filter === 'class' ? pool.class : (pool.all || pool.class);
+    if (filter === 'spell' || filter === 'ability' || filter === 'inv') list = list.filter(i => i.startsWith(filter + '_'));
+    const q = search.value.trim().toLowerCase().replace(/\s+/g, '_');
+    if (q) list = list.filter(i => i.includes(q));
+    const shown = list.slice(0, 1500);
+    $('#iconCount').textContent = `${list.length} icon${list.length === 1 ? '' : 's'}${list.length > shown.length ? ` (showing ${shown.length})` : ''}${filter !== 'class' && !pool.all ? ' · loading other classes…' : ''}`;
+    grid.replaceChildren(...shown.map(ic => h('button', {
+      type: 'button', title: ic, class: ic === current ? 'current' : '',
+      onmouseenter: () => (label.textContent = ic),
+      onclick: () => { dlg.close(); if (ic !== current) onPick(ic); },
     }, iconImg(ic))));
   };
   search.oninput = draw;
-  search.onkeydown = e => { if (e.key === 'Enter' && search.value.trim()) { e.preventDefault(); const ic = search.value.trim(); S.iconPool.add(ic); dlg.close(); onPick(ic); } };
-  draw();
+  search.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); grid.querySelector('button')?.click(); } };
+  drawChips(); draw();
   dlg.showModal();
   search.focus();
+  loadAllIcons().then(set => {
+    for (const i of S.classIcons) set.add(i);
+    pool.all = [...set].sort();
+    if (dlg.open) draw();
+  });
 }
 
-// ---------------------------------------------------------------- changes list
+// ---------------------------------------------------------------- changes panel
 function describeChanges() {
   const out = [];
   const d = computeDiff();
-  for (const [ti, v] of Object.entries(d.trees || {})) out.push(`Tree <b>${esc(S.base[ti].name)}</b>${v.name !== S.base[ti].name ? ` renamed to <b>${esc(v.name)}</b>` : ''}${v.icon !== S.base[ti].icon ? ' (new icon)' : ''}`);
+  const tn = ti => esc(S.base[ti]?.name ?? '?');
+  for (const [ti, v] of Object.entries(d.trees || {})) {
+    out.push({ kind: 'tree', html: `Tree <b>${tn(ti)}</b>${v.name !== S.base[ti].name ? ` renamed to <b>${esc(v.name)}</b>` : ''}${v.icon !== S.base[ti].icon ? ' · new icon' : ''}` });
+  }
   for (const [oid, ch] of Object.entries(d.t || {})) {
-    const b = baseTalent(oid);
+    const b = S.baseIdx.get(oid);
     const cur = findTalent(oid)?.t;
     const bits = [];
     if ('name' in ch) bits.push(`renamed to <b>${esc(ch.name)}</b>`);
-    if ('tree' in ch || 'row' in ch || 'col' in ch) {
-      const toTree = 'tree' in ch ? ` in ${esc(S.trees[ch.tree].name)}` : '';
-      bits.push(`moved R${b.row}C${b.col} → R${cur?.row}C${cur?.col}${toTree}`);
-    }
+    if ('tree' in ch || 'row' in ch || 'col' in ch) bits.push(`moved R${b.row}C${b.col} → R${cur?.row}C${cur?.col}${'tree' in ch ? ` in ${esc(S.trees[ch.tree].name)}` : ''}`);
     if ('max' in ch) bits.push(`ranks ${b.max} → ${ch.max}`);
     if ('icon' in ch) bits.push('new icon');
-    if ('req' in ch) bits.push(ch.req ? `now requires ${esc(ch.req)}` : 'no longer has a requirement');
-    if ('passive' in ch) bits.push(ch.passive ? 'now passive' : 'now an active ability');
-    if ('desc' in ch) bits.push(`text: “${esc(ch.desc?.[ch.desc.length - 1] ?? '')}”`);
-    out.push(`<b>${esc(b.name)}</b> (${esc(S.base[+oid.split('-')[0]].name)}): ${bits.join('; ')}`);
+    if ('req' in ch) bits.push(ch.req ? `now requires ${esc(ch.req)}` : 'requirement removed');
+    if ('passive' in ch) bits.push(ch.passive ? 'now passive' : 'now active');
+    if ('desc' in ch) bits.push('text changed');
+    out.push({ kind: 'talent', uid: oid, icon: cur?.icon, title: b.name, sub: tn(oidTree(oid)), html: bits.join(' · '),
+      detail: 'desc' in ch ? { from: b.desc[b.desc.length - 1], to: ch.desc?.[ch.desc.length - 1] } : null });
   }
-  for (const a of d.add || []) out.push(`<span style="color:var(--blue)">New</span> <b>${esc(a.name)}</b> in ${esc(S.trees[a.tree]?.name)} R${a.row}C${a.col}, ${a.max} rank${a.max > 1 ? 's' : ''}: “${esc(a.desc?.[a.desc.length - 1] ?? '')}”`);
-  for (const oid of d.del || []) out.push(`<span style="color:var(--red)">Removed</span> <b>${esc(baseTalent(oid).name)}</b> (${esc(S.base[+oid.split('-')[0]].name)})`);
+  for (const a of d.add || []) out.push({ kind: 'new', uid: a.uid, icon: a.icon, title: a.name, sub: esc(S.trees[a.tree]?.name), html: `new talent · R${a.row}C${a.col} · ${a.max} rank${a.max > 1 ? 's' : ''}` });
+  for (const oid of d.del || []) out.push({ kind: 'removed', icon: S.baseIdx.get(oid).icon, title: S.baseIdx.get(oid).name, sub: tn(oidTree(oid)), html: 'talent removed' });
+
+  for (const [oid, ch] of Object.entries(d.sp || {})) {
+    const b = S.baseSpellIdx.get(oid);
+    const cur = findSpell('s:' + oid) || S.spells.find(s => s.oid === oid);
+    const bits = [];
+    if ('name' in ch) bits.push(`renamed to <b>${esc(ch.name)}</b>`);
+    if ('icon' in ch) bits.push('new icon');
+    if ('rank' in ch) bits.push(`rank: ${esc(ch.rank)}`);
+    if ('level' in ch) bits.push(`level ${esc(b.level)} → ${esc(ch.level)}`);
+    if ('lines' in ch) bits.push('tooltip lines changed');
+    if ('tab' in ch) bits.push(`moved to ${esc(S.spellTabs[ch.tab])}`);
+    if ('desc' in ch) bits.push('text changed');
+    out.push({ kind: 'ability', uid: cur?.uid, icon: cur?.icon, title: b.name, sub: 'ability', html: bits.join(' · '),
+      detail: 'desc' in ch ? { from: b.desc, to: ch.desc } : null });
+  }
+  for (const a of d.spadd || []) out.push({ kind: 'new', uid: a.uid, icon: a.icon, title: a.name, sub: 'ability', html: 'new ability' });
+  for (const oid of d.spdel || []) out.push({ kind: 'removed', icon: S.baseSpellIdx.get(oid).icon, title: oid, sub: 'ability', html: 'ability removed' });
   return out;
 }
 
 function renderChanges() {
-  const list = S.trees.length ? describeChanges() : [];
-  $('#changesPanel').hidden = !list.length;
+  const list = S.cls && (S.trees.length || S.spells.length) ? describeChanges() : [];
   $('#changesCount').textContent = list.length;
-  $('#changesList').replaceChildren(...list.map(x => h('li', { html: x })));
+  const gen = S.raw?.generated ? ` (data from ${esc(S.raw.generated)})` : '';
+  $('#changesSource').innerHTML = S.cls ? `Compared with ${esc(S.source || 'talentsforever.com')}${gen}` : '';
+  const ul = $('#changesList');
+  if (!list.length) {
+    ul.replaceChildren(h('li', { class: 'changes-empty' }, 'No changes yet. Switch to Edit and change a talent or ability; every difference from the original WoW Forever data shows up here.'));
+    return;
+  }
+  ul.replaceChildren(...list.map(c => h('li', {
+    class: 'chg chg-' + c.kind + (c.uid && c.uid === S.sel ? ' active' : ''),
+    onclick: c.uid ? () => { if (S.mode !== 'edit') setMode('edit'); select(c.uid); } : null,
+    title: c.uid ? 'Click to edit' : '',
+  },
+    c.icon !== undefined ? iconImg(c.icon) : h('span', { class: 'chg-dot' }),
+    h('div', { class: 'chg-body' },
+      c.title ? h('div', { class: 'chg-title' }, c.title, c.sub ? h('span', { class: 'chg-sub', html: ' · ' + c.sub }) : null) : null,
+      h('div', { class: 'chg-what', html: c.html }),
+      c.detail ? h('div', { class: 'chg-detail' },
+        h('div', { class: 'chg-from' }, c.detail.from || '—'),
+        h('div', { class: 'chg-to' }, c.detail.to || '—')) : null,
+    ),
+  )));
 }
 
 // ---------------------------------------------------------------- share / export
@@ -925,10 +1179,8 @@ async function shareLink() {
   const d = computeDiff();
   if (Object.keys(d).length) p.set('e', await pack(d));
   const url = `${location.origin}${location.pathname}#${p}`;
-  history.replaceState(null, '', '#' + p);
-  await copy(url, Object.keys(d).length ? 'Link copied — includes your talent edits' : 'Link copied');
+  await copy(url, Object.keys(d).length ? 'Link copied — includes your edits' : 'Link copied');
 }
-
 async function copy(text, msg = 'Copied') {
   try { await navigator.clipboard.writeText(text); toast(msg); }
   catch { prompt('Copy this:', text); }
@@ -944,28 +1196,34 @@ function buildText() {
   });
   return lines.join('\n');
 }
-
 function changesText() {
   const tmp = document.createElement('div');
-  return describeChanges().map(x => { tmp.innerHTML = x; return '- ' + tmp.textContent; }).join('\n');
+  const txt = html => { tmp.innerHTML = html; return tmp.textContent; };
+  return describeChanges().map(c => {
+    let s = `- ${c.title ? c.title + (c.sub ? ` (${txt(c.sub)})` : '') + ': ' : ''}${txt(c.html)}`;
+    if (c.detail) s += `\n    was: ${c.detail.from}\n    now: ${c.detail.to}`;
+    return s;
+  }).join('\n');
 }
 
 function exportJson() {
   const out = clone(S.raw);
   const trees = S.trees.map((tree, ti) => {
-    const src = out?.talents?.trees?.[ti] || out?.trees?.[ti] || {};
+    const src = out?.talents?.trees?.[ti] || {};
     return {
       ...src, name: tree.name, icon: tree.icon,
       talents: sorted(tree).map(t => { const c = clone(t); delete c.uid; delete c.oid; for (const k of Object.keys(c)) if (c[k] == null) delete c[k]; return c; }),
     };
   });
-  if (out?.talents?.trees) out.talents.trees = trees; else if (out) out.trees = trees;
-  out._talentlab = { edited: new Date().toISOString(), note: 'Exported from Talent Lab with edits applied' };
-  const blob = new Blob([JSON.stringify(out, null, 2)], { type: 'application/json' });
+  if (out?.talents?.trees) out.talents.trees = trees; else out.trees = trees;
+  out._talentlab_spells = S.spells.map(s => { const c = clone(s); delete c.uid; delete c.oid; return c; });
+  out._talentlab_spell_tabs = S.spellTabs;
+  out._talentlab = { edited: new Date().toISOString(), note: 'Exported from Talent Lab with edits applied. _talentlab_spells holds the edited abilities (highest rank).' };
+  const blob = new Blob([JSON.stringify(out, null, 1)], { type: 'application/json' });
   const a = h('a', { href: URL.createObjectURL(blob), download: `${S.cls.id}.json` });
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  toast(`Downloaded ${S.cls.id}.json — put it in data/ to make the edits the new default`, 4000);
+  toast(`Downloaded ${S.cls.id}.json`, 3000);
 }
 
 async function importJson(file) {
@@ -977,7 +1235,8 @@ async function importJson(file) {
   if (store.get('edits:' + id) && !confirm(`Importing replaces the ${id} data and clears your current edits for it. Continue?`)) return;
   store.set('base:' + id, json);
   store.del('edits:' + id);
-  if (!S.classes.some(c => c.id === id)) { S.classes.push({ id, name: id[0].toUpperCase() + id.slice(1) }); }
+  S.jsonCache.delete(id);
+  if (!S.classes.some(c => c.id === id)) S.classes.push({ id, name: id[0].toUpperCase() + id.slice(1) });
   await selectClass(id);
   toast(`Imported ${file.name}`);
 }
@@ -1001,7 +1260,6 @@ function showSaves() {
         $('#savesDialog').close();
         S.level = sv.level || 60; $('#levelInput').value = S.level;
         await selectClass(sv.cls, { build: sv.build, diff: sv.diff || {} });
-        if (!Object.keys(sv.diff || {}).length) store.del('edits:' + sv.cls);
         toast('Loaded “' + sv.name + '”');
       } }, 'Load'),
       h('button', { class: 'danger', onclick: () => { const all = store.get('saves', []); all.splice(i, 1); store.set('saves', all); draw(); } }, 'Delete'),
@@ -1011,11 +1269,9 @@ function showSaves() {
   $('#savesDialog').showModal();
 }
 
-// ---------------------------------------------------------------- notice
+// ---------------------------------------------------------------- misc
 function showNotice(html) { const n = $('#notice'); n.innerHTML = html; n.hidden = false; }
 function hideNotice() { $('#notice').hidden = true; }
-
-// ---------------------------------------------------------------- mode
 function setMode(m) {
   S.mode = m;
   if (m === 'build') S.sel = null;
@@ -1024,18 +1280,18 @@ function setMode(m) {
   renderAll();
 }
 
-// ---------------------------------------------------------------- wiring
 function wire() {
   $('#modeBuild').onclick = () => setMode('build');
   $('#modeEdit').onclick = () => setMode('edit');
   $('#levelInput').onchange = e => {
-    S.level = clamp(parseInt(e.target.value, 10) || 60, 10, 80);
+    S.level = clamp(parseInt(e.target.value, 10) || 60, 10, 60);
     e.target.value = S.level; saveBuild(); renderTrees();
   };
   $('#btnResetBuild').onclick = () => { S.ranks.clear(); saveBuild(); renderTrees(); };
   $('#btnUndo').onclick = undo;
   $('#btnRedo').onclick = redo;
   $('#btnShare').onclick = () => S.cls && S.trees.length && shareLink();
+  $('#btnCopyChanges').onclick = () => { const t = changesText(); t ? copy(t, 'Changes copied') : toast('No changes yet'); };
 
   const menu = $('#moreMenu');
   $('#btnMore').onclick = e => { e.stopPropagation(); menu.hidden = !menu.hidden; };
@@ -1047,19 +1303,18 @@ function wire() {
     if (act === 'import') return $('#fileInput').click();
     if (!S.cls) return;
     if (act === 'revertBase') {
-      if (!store.get('base:' + S.cls.id)) return toast('Already using the repo data');
-      store.del('base:' + S.cls.id); return selectClass(S.cls.id);
+      if (!store.get('base:' + S.cls.id)) return toast('Already using the normal data');
+      store.del('base:' + S.cls.id); S.jsonCache.delete(S.cls.id); return selectClass(S.cls.id);
     }
     if (!S.trees.length) return;
     ({
       save: saveTheorycraft,
       saves: showSaves,
       copyText: () => copy(buildText(), 'Build copied as text'),
-      copyChanges: () => { const t = changesText(); t ? copy(t, 'Changes copied') : toast('No changes yet'); },
       export: exportJson,
       resetEdits: () => {
-        if (!confirm(`Discard every talent edit for ${S.cls.name}? (You can still Ctrl+Z.)`)) return;
-        edit(() => { S.trees = applyDiff(S.base, {}); S.sel = null; });
+        if (!confirm(`Discard every edit for ${S.cls.name}? (Ctrl+Z still works afterwards.)`)) return;
+        edit(() => { S.trees = applyDiff(S.base, {}); S.spells = applySpellDiff(S.baseSpells, {}); S.sel = null; });
       },
     })[act]?.();
   });
@@ -1074,13 +1329,16 @@ function wire() {
     if (e.key === 'e' || e.key === 'E') return setMode('edit');
     if (e.key === 'b' || e.key === 'B') return setMode('build');
     if (S.mode !== 'edit' || !S.sel) return;
+    if (e.key === 'Escape') return select(null);
+    if (isSpellUid(S.sel)) {
+      if (e.key === 'Delete') { e.preventDefault(); deleteSpell(S.sel); }
+      return;
+    }
     const keys = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
     if (keys[e.key]) { e.preventDefault(); nudge(...keys[e.key]); }
     else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteTalent(S.sel); }
-    else if (e.key === 'Escape') select(null);
     else if (mod && e.key.toLowerCase() === 'd') { e.preventDefault(); duplicateTalent(S.sel); }
   });
-  // commit a pending (unchanged) snapshot when leaving a field
   document.addEventListener('focusout', () => { S.pendingSnap = null; });
   addEventListener('resize', () => requestAnimationFrame(drawArrows));
   addEventListener('hashchange', () => bootFromHash());
@@ -1096,14 +1354,13 @@ async function bootFromHash() {
     catch { toast('Could not read the edits in this link', 4000); }
     const mine = store.get('edits:' + c);
     if (diff && mine && JSON.stringify(mine) !== JSON.stringify(diff) &&
-        !confirm('This link contains talent edits. Load them? (Your current edits for this class will be replaced — save them first via More → Save theorycraft if you want to keep them.)')) diff = null;
+        !confirm('This link contains edits. Load them? (Your current edits for this class are replaced — save them first via More → Save theorycraft if you want to keep them.)')) diff = null;
   } else if (p.has('b')) {
-    // plain build link: use original talents so the build lines up
     if (store.get('edits:' + c) && confirm('This link is for the original talents. Ignore your local edits for this class while viewing it?')) diff = {};
   }
-  if (p.get('l')) { S.level = clamp(+p.get('l') || 60, 10, 80); $('#levelInput').value = S.level; }
+  if (p.get('l')) { S.level = clamp(+p.get('l') || 60, 10, 60); $('#levelInput').value = S.level; }
   await selectClass(c, { build: p.get('b') || '', diff });
-  history.replaceState(null, '', location.pathname + location.search); // loaded; local state takes over
+  history.replaceState(null, '', location.pathname + location.search);
   return true;
 }
 
