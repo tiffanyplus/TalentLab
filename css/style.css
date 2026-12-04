@@ -351,3 +351,6 @@ body.mode-edit .talent.selected { border-color: var(--edit); box-shadow: 0 0 0 3
 .stat-row select { flex: 1; min-width: 0; }
 .stat-num { width: 72px; }
 .stat-extra { width: 100%; resize: vertical; color: var(--text); }
+
+.link-note { font-size: 12px; color: #c9b8e8; background: #2c184055; border: 1px solid #c77dff33; border-radius: 6px; padding: 6px 8px; margin-bottom: 10px; }
+.link-note a { color: var(--edit); }

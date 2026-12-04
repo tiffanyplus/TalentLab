@@ -725,7 +725,7 @@ function talentToBaseline(uid) {
   const blank = { uid: newUid('n'), oid: null, name: 'New Talent', max: 1, row: t.row, col: t.col, icon: FALLBACK_ICON, desc: ['Describe what this talent does.'], passive: true, req: t.req || null };
   edit(() => {
     const existing = S.spells.find(s => s.name === t.name);
-    if (existing) existing.talent = false;
+    if (existing) { existing.talent = false; existing.icon = t.icon; existing.desc = t.desc[t.desc.length - 1] || existing.desc; }
     else S.spells.push({
       uid: newUid('sn'), oid: null, name: t.name, icon: t.icon, rank: t.max > 1 ? `Rank ${t.max}` : '',
       level: null, lines: t.passive === false ? ['Instant'] : ['Passive'], desc: t.desc[t.desc.length - 1] || '', tab: tabi,
@@ -923,24 +923,58 @@ function revertTalent(uid) {
   });
 }
 
+// A talent and an ability with the same name are the same spell: name, icon and description stay in sync.
+const linkedSpell = t => (t?.name ? S.spells.find(s => s.name === t.name) : null) || null;
+function linkedTalent(s) {
+  if (!s?.name) return null;
+  for (const tree of S.trees) { const t = tree.talents.find(x => x.name === s.name); if (t) return t; }
+  return null;
+}
+function syncToSpell(t, sp, key) {
+  if (!sp) return;
+  if (key === 'name') sp.name = t.name;
+  if (key === 'icon') sp.icon = t.icon;
+  if (key === 'desc') sp.desc = t.desc[t.desc.length - 1] ?? '';
+}
+function syncToTalent(sp, t, key) {
+  if (!t) return;
+  if (key === 'icon') t.icon = sp.icon;
+  if (key === 'desc') { const d = t.desc.slice(); d[Math.max(0, d.length - 1)] = sp.desc; t.desc = d; }
+  if (key === 'name') {
+    const tree = findTalent(t.uid)?.tree;
+    tree?.talents.forEach(o => { if (o !== t && o.req === t.name) o.req = sp.name; });
+    t.name = sp.name;
+  }
+}
+
 function liveTalentField(t, key, value, opts = {}) {
   flushPending();
+  const sp = linkedSpell(t);
   if (key === 'name') {
     const tree = findTalent(t.uid).tree;
     tree.talents.forEach(o => { if (o !== t && o.req === t.name) o.req = value; });
   }
   t[key] = value;
+  syncToSpell(t, sp, key);
   saveEdits();
   if (opts.prune) { prune(); saveBuild(); }
   renderTrees();
+  if (sp) renderSpells();
   renderChanges();
 }
 function liveSpellField(s, key, value) {
   flushPending();
+  const t = linkedTalent(s);
   s[key] = value;
+  syncToTalent(s, t, key);
   saveEdits();
   renderSpells();
+  if (t) renderTrees();
   renderChanges();
+}
+function linkNote(other, what) {
+  return other ? h('div', { class: 'link-note' }, '🔗 Same spell as the ', h('a', { href: '#', onclick: e => { e.preventDefault(); select(other.uid); } }, `${other.name} ${what}`),
+    ' — name, icon and description are shared.') : null;
 }
 
 // ---- rank text: one description with {a}, {b}… tokens, each token has a value per rank
@@ -1028,9 +1062,10 @@ function renderTalentEditor(ed, { t, ti, tree }) {
   ed.replaceChildren(...[
     h('h3', {}, t.oid ? 'Edit talent' : 'New talent', h('button', { class: 'small-btn', onclick: () => select(null), title: 'Esc' }, 'Close')),
     h('div', { class: 'ed-icon-row' },
-      iconField(t.icon, ic => edit(() => { t.icon = ic; })),
+      iconField(t.icon, ic => edit(() => { t.icon = ic; syncToSpell(t, linkedSpell(t), 'icon'); })),
       h('label', { class: 'field grow' }, 'Name', inp({ id: 'ed-name', value: t.name, oninput: e => liveTalentField(t, 'name', e.target.value) })),
     ),
+    linkNote(linkedSpell(t), 'ability'),
     h('div', { class: 'row-fields' },
       h('label', { class: 'field' }, 'Tree', treeSelect),
       numSelect('Row', t.row, ROWS, v => moveTalent(t.uid, ti, v, t.col)),
@@ -1045,6 +1080,7 @@ function renderTalentEditor(ed, { t, ti, tree }) {
           while (d.length < v) d.push(d[d.length - 1] ?? '');
           t.desc = d;
         }
+        syncToSpell(t, linkedSpell(t), 'desc');
       })),
     ),
     h('label', { class: 'field' }, 'Requires (that talent must be maxed)', reqSelect),
@@ -1248,9 +1284,10 @@ function renderSpellEditor(ed, s) {
   ed.replaceChildren(...[
     h('h3', {}, s.oid ? 'Edit ability' : 'New ability', h('button', { class: 'small-btn', onclick: () => select(null) }, 'Close')),
     h('div', { class: 'ed-icon-row' },
-      iconField(s.icon, ic => edit(() => { s.icon = ic; })),
+      iconField(s.icon, ic => edit(() => { s.icon = ic; syncToTalent(s, linkedTalent(s), 'icon'); })),
       h('label', { class: 'field grow' }, 'Name', inp({ id: 'ed-name', value: s.name, oninput: e => liveSpellField(s, 'name', e.target.value) })),
     ),
+    linkNote(linkedTalent(s), 'talent'),
     h('div', { class: 'row-fields three' },
       h('label', { class: 'field' }, 'Spellbook tab', h('select', { onchange: e => edit(() => { s.tab = +e.target.value; }, { editor: false }) },
         ...tabs.map((n, i) => h('option', { value: i, selected: i === s.tab }, n)))),
