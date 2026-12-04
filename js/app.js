@@ -756,6 +756,49 @@ function spellToTalent(uid) {
   toast(`${s.name} added to ${tree.name} at row ${spot.r}, column ${spot.c}. Drag it where you want it.`, 3500);
 }
 
+// Put a removed talentsforever talent back: its original tree and slot, or the first free slot there.
+function restoreTalent(oid) {
+  const b = S.baseIdx.get(oid);
+  if (!b || findTalent(oid)) return;
+  const ti = oidTree(oid);
+  const tree = S.trees[ti];
+  let row = b.row, col = b.col;
+  if (talentAt(tree, row, col)) {
+    const spot = freeSlot(tree, b.row);
+    if (!spot) return toast(`${tree.name} is full — free a slot first`);
+    row = spot.r; col = spot.c;
+  }
+  edit(() => { tree.talents.push({ ...clone(b), row, col }); });
+  toast(row === b.row && col === b.col ? `Restored ${b.name}` : `Restored ${b.name} at row ${row}, column ${col} (its old slot is taken)`, 3000);
+}
+function restoreSpell(oid) {
+  const b = S.baseSpellIdx.get(oid);
+  if (!b || S.spells.some(s => s.oid === oid)) return;
+  edit(() => { S.spells.push(clone(b)); });
+  toast(`Restored ${b.name}`);
+}
+function restoreAll() {
+  const d = computeDiff();
+  const tal = d.del || [], sp = d.spdel || [];
+  if (!tal.length && !sp.length) return;
+  const skipped = [];
+  edit(() => {
+    for (const oid of tal) {
+      const b = S.baseIdx.get(oid), tree = S.trees[oidTree(oid)];
+      let row = b.row, col = b.col;
+      if (talentAt(tree, row, col)) { const spot = freeSlot(tree, b.row); if (!spot) { skipped.push(b.name); continue; } row = spot.r; col = spot.c; }
+      tree.talents.push({ ...clone(b), row, col });
+    }
+    for (const oid of sp) S.spells.push(clone(S.baseSpellIdx.get(oid)));
+  });
+  toast(skipped.length ? `Restored all except ${skipped.join(', ')} (tree full)` : 'Restored everything you removed', 3000);
+}
+function revertTree(ti) {
+  const b = S.base[ti];
+  if (!b) return;
+  edit(() => { S.trees[ti].name = b.name; S.trees[ti].icon = b.icon; }, { editor: false });
+}
+
 function revertSpell(uid) {
   const s = findSpell(uid);
   const b = s?.oid && S.baseSpellIdx.get(s.oid);
@@ -1095,6 +1138,7 @@ function renderTalentEditor(ed, { t, ti, tree }) {
         (b.classic?.text ? `<br><br><span class="dim">Classic:</span> ${esc(b.classic.text)}` : '') }),
     ) : null,
     h('div', { class: 'ed-buttons' },
+      b ? h('button', { class: 'revert-btn', id: 'ed-revert', disabled: !isEdited(t), onclick: () => revertTalent(t.uid), title: 'Undo every change to this talent' }, '↺ Revert talent') : null,
       h('button', { onclick: () => duplicateTalent(t.uid) }, 'Duplicate'),
       h('button', { onclick: () => talentToBaseline(t.uid), title: 'Move it to the abilities list and leave a new blank talent in this slot' }, 'Make baseline ability'),
       h('button', { class: 'danger', onclick: () => deleteTalent(t.uid) }, 'Delete talent'),
@@ -1307,6 +1351,7 @@ function renderSpellEditor(ed, s) {
         (b.lines || []).map(esc).join('<br>') + (b.lines?.length ? '<br>' : '') + esc(b.desc) }),
     ) : null,
     h('div', { class: 'ed-buttons' },
+      b ? h('button', { class: 'revert-btn', id: 'ed-revert', disabled: !spellEdited(s), onclick: () => revertSpell(s.uid), title: 'Undo every change to this ability' }, '↺ Revert ability') : null,
       h('button', { onclick: () => spellToTalent(s.uid), title: 'Add it as a talent in the matching tree' }, 'Make it a talent'),
       h('button', { class: 'danger', onclick: () => deleteSpell(s.uid) }, 'Delete ability'),
     ),
@@ -1374,7 +1419,7 @@ function describeChanges() {
   const d = computeDiff();
   const tn = ti => esc(S.base[ti]?.name ?? '?');
   for (const [ti, v] of Object.entries(d.trees || {})) {
-    out.push({ kind: 'tree', html: `Tree <b>${tn(ti)}</b>${v.name !== S.base[ti].name ? ` renamed to <b>${esc(v.name)}</b>` : ''}${v.icon !== S.base[ti].icon ? ' · new icon' : ''}` });
+    out.push({ kind: 'tree', act: ['Revert', () => revertTree(+ti)], html: `Tree <b>${tn(ti)}</b>${v.name !== S.base[ti].name ? ` renamed to <b>${esc(v.name)}</b>` : ''}${v.icon !== S.base[ti].icon ? ' · new icon' : ''}` });
   }
   for (const [oid, ch] of Object.entries(d.t || {})) {
     const b = S.baseIdx.get(oid);
@@ -1387,11 +1432,11 @@ function describeChanges() {
     if ('req' in ch) bits.push(ch.req ? `now requires ${esc(ch.req)}` : 'requirement removed');
     if ('passive' in ch) bits.push(ch.passive ? 'now passive' : 'now active');
     if ('desc' in ch) bits.push('text changed');
-    out.push({ kind: 'talent', uid: oid, icon: cur?.icon, title: b.name, sub: tn(oidTree(oid)), html: bits.join(' · '),
+    out.push({ kind: 'talent', uid: oid, act: ['Revert', () => revertTalent(oid)], icon: cur?.icon, title: b.name, sub: tn(oidTree(oid)), html: bits.join(' · '),
       detail: 'desc' in ch ? { from: b.desc[b.desc.length - 1], to: ch.desc?.[ch.desc.length - 1] } : null });
   }
-  for (const a of d.add || []) out.push({ kind: 'new', uid: a.uid, icon: a.icon, title: a.name, sub: esc(S.trees[a.tree]?.name), html: `new talent · R${a.row}C${a.col} · ${a.max} rank${a.max > 1 ? 's' : ''}` });
-  for (const oid of d.del || []) out.push({ kind: 'removed', icon: S.baseIdx.get(oid).icon, title: S.baseIdx.get(oid).name, sub: tn(oidTree(oid)), html: 'talent removed' });
+  for (const a of d.add || []) out.push({ kind: 'new', uid: a.uid, act: ['Delete', () => deleteTalent(a.uid)], icon: a.icon, title: a.name, sub: esc(S.trees[a.tree]?.name), html: `new talent · R${a.row}C${a.col} · ${a.max} rank${a.max > 1 ? 's' : ''}` });
+  for (const oid of d.del || []) out.push({ kind: 'removed', act: ['Restore', () => restoreTalent(oid)], icon: S.baseIdx.get(oid).icon, title: S.baseIdx.get(oid).name, sub: tn(oidTree(oid)), html: 'talent removed' });
 
   for (const [oid, ch] of Object.entries(d.sp || {})) {
     const b = S.baseSpellIdx.get(oid);
@@ -1405,15 +1450,17 @@ function describeChanges() {
     if ('tab' in ch) bits.push(`moved to ${esc(S.spellTabs[ch.tab])}`);
     if ('talent' in ch) bits.push(ch.talent ? 'now from a talent' : '<b>now baseline</b>');
     if ('desc' in ch) bits.push('text changed');
-    out.push({ kind: 'ability', uid: cur?.uid, icon: cur?.icon, title: b.name, sub: 'ability', html: bits.join(' · '),
+    out.push({ kind: 'ability', uid: cur?.uid, act: ['Revert', () => revertSpell(cur?.uid)], icon: cur?.icon, title: b.name, sub: 'ability', html: bits.join(' · '),
       detail: 'desc' in ch ? { from: b.desc, to: ch.desc } : null });
   }
-  for (const a of d.spadd || []) out.push({ kind: 'new', uid: a.uid, icon: a.icon, title: a.name, sub: 'ability', html: 'new ability' });
-  for (const oid of d.spdel || []) out.push({ kind: 'removed', icon: S.baseSpellIdx.get(oid).icon, title: oid, sub: 'ability', html: 'ability removed' });
+  for (const a of d.spadd || []) out.push({ kind: 'new', uid: a.uid, act: ['Delete', () => deleteSpell(a.uid)], icon: a.icon, title: a.name, sub: 'ability', html: 'new ability' });
+  for (const oid of d.spdel || []) out.push({ kind: 'removed', act: ['Restore', () => restoreSpell(oid)], icon: S.baseSpellIdx.get(oid).icon, title: oid, sub: 'ability', html: 'ability removed' });
   return out;
 }
 
 function renderChanges() {
+  const rb = $('#ed-revert');
+  if (rb && S.sel) { const t = findTalent(S.sel)?.t, sp = findSpell(S.sel); rb.disabled = t ? !isEdited(t) : sp ? !spellEdited(sp) : true; }
   const list = S.cls && (S.trees.length || S.spells.length) ? describeChanges() : [];
   $('#changesCount').textContent = list.length;
   const gen = S.raw?.generated ? ` (data from ${esc(S.raw.generated)})` : '';
@@ -1436,7 +1483,15 @@ function renderChanges() {
         h('div', { class: 'chg-from' }, c.detail.from || '—'),
         h('div', { class: 'chg-to' }, c.detail.to || '—')) : null,
     ),
+    c.act ? h('button', {
+      class: 'chg-act chg-act-' + c.act[0].toLowerCase(),
+      title: { Revert: 'Undo every change to this one', Restore: 'Put it back where it was', Delete: 'Remove this new one' }[c.act[0]],
+      onclick: e => { e.stopPropagation(); c.act[1](); },
+    }, { Revert: '↺ Revert', Restore: '⤺ Restore', Delete: '✕' }[c.act[0]]) : null,
   )));
+  const removed = list.filter(c => c.kind === 'removed').length;
+  $('#btnRestoreAll').hidden = !removed;
+  $('#btnRestoreAll').textContent = `⤺ Restore all removed (${removed})`;
 }
 
 // ---------------------------------------------------------------- share / export
@@ -1561,6 +1616,7 @@ function wire() {
   $('#btnUndo').onclick = undo;
   $('#btnRedo').onclick = redo;
   $('#btnShare').onclick = () => S.cls && S.trees.length && shareLink();
+  $('#btnRestoreAll').onclick = restoreAll;
   $('#btnCopyChanges').onclick = () => { const t = changesText(); t ? copy(t, 'Changes copied') : toast('No changes yet'); };
 
   const menu = $('#moreMenu');
