@@ -18,7 +18,8 @@ const POINTS_PER_ROW = 5;
 const FIRST_TALENT_LEVEL = 10;
 const LS = 'talentlab2:';
 const T_FIELDS = ['name', 'max', 'row', 'col', 'icon', 'desc', 'req', 'passive'];
-const S_FIELDS = ['name', 'icon', 'rank', 'level', 'lines', 'desc', 'tab', 'talent'];
+const S_FIELDS = ['name', 'icon', 'tab', 'talent', 'ranks'];
+const R_KEYS = ['rank', 'level', 'lines', 'desc'];
 const ICON_RE = /^[a-z][a-z0-9]*_[a-z0-9_]+$/i;
 // The export has no icons for the General tab; use the usual in-game ones.
 const GENERAL_ICONS = {
@@ -143,11 +144,26 @@ function normalize(json) {
 }
 
 // ---------------------------------------------------------------- data: abilities
-// Builds one entry per spell (highest rank) from the export's spellbook + spell_desc.
+// One entry per spell with every rank: { name, icon, tab, talent, ranks: [{ rank, level, lines, desc }] }
+const topRank = s => s.ranks[s.ranks.length - 1] || { rank: '', level: null, lines: [], desc: '' };
+const rankNum = r => parseInt(String(r).replace(/\D+/g, ''), 10) || 0;
+const toLines = l => (l || []).map(p => Array.isArray(p) ? (p[1] ? `${p[0]} | ${p[1]}` : p[0]) : String(p)).filter(Boolean);
+
+// Older saves/links kept only the top rank as rank/level/lines/desc on the spell itself.
+function legacyRank(o) {
+  return { rank: o.rank || '', level: o.level ?? null, lines: Array.isArray(o.lines) ? o.lines : [], desc: o.desc || '' };
+}
+function ensureRanks(sp) {
+  if (!Array.isArray(sp.ranks) || !sp.ranks.length) sp.ranks = [legacyRank(sp)];
+  for (const k of R_KEYS) delete sp[k];
+  sp.ranks = sp.ranks.map(r => ({ rank: r.rank || '', level: r.level ?? null, lines: Array.isArray(r.lines) ? r.lines : [], desc: r.desc || '' }));
+  return sp;
+}
+
 function normalizeSpells(json) {
   if (Array.isArray(json?._talentlab_spells)) {
     S.spellTabs = json._talentlab_spell_tabs || [];
-    return json._talentlab_spells.map(s => ({ ...clone(s), uid: 's:' + s.name, oid: s.name }));
+    return json._talentlab_spells.map(sp => ensureRanks({ ...clone(sp), uid: 's:' + sp.name, oid: sp.name }));
   }
   const sb = json?.spellbook;
   if (!sb) { S.spellTabs = []; return []; }
@@ -155,7 +171,6 @@ function normalizeSpells(json) {
   const sd = json.spell_desc || {};
   const tabs = (sb.tabs || []).map(t => ({ name: t.name, spells: t.spells || [] }));
   const fromTalent = new Set(sb.talents || []);
-  const rankNum = r => parseInt(String(r).replace(/\D+/g, ''), 10) || 0;
   const out = [], seen = new Set();
   tabs.forEach((tab, tabi) => {
     const byName = new Map();
@@ -164,21 +179,22 @@ function normalizeSpells(json) {
       if (!byName.has(name)) byName.set(name, []);
       byName.get(name).push(rank || '');
     }
-    for (const [name, ranks] of byName) {
+    for (const [name, rankList] of byName) {
       if (seen.has(name)) continue;
       seen.add(name);
-      const top = [...ranks].sort((a, b) => rankNum(a) - rankNum(b)).pop();
-      const info = sd[`${cname}|${name}|${top}`] || {};
-      const lvls = sb.levels?.[name];
-      const level = Array.isArray(lvls) && lvls.length ? lvls[lvls.length - 1] : (parseInt(String(info.lv || '').replace(/\D+/g, ''), 10) || null);
+      const sortedRanks = [...rankList].sort((a, b) => rankNum(a) - rankNum(b));
+      const lvls = Array.isArray(sb.levels?.[name]) ? sb.levels[name] : [];
+      const ranks = sortedRanks.map((rk, i) => {
+        const info = sd[`${cname}|${name}|${rk}`] || {};
+        const fromLv = parseInt(String(info.lv || '').replace(/\D+/g, ''), 10) || null;
+        const level = lvls.length === sortedRanks.length ? lvls[i] : (fromLv ?? (i === sortedRanks.length - 1 && lvls.length ? lvls[lvls.length - 1] : null));
+        return { rank: rk, level: level ?? null, lines: toLines(info.l), desc: info.d || '' };
+      });
       out.push({
         uid: 's:' + name, oid: name, name, tab: tabi,
-        rank: top || '', level,
         icon: sb.icons?.[name] || GENERAL_ICONS[name] || FALLBACK_ICON,
-        lines: (info.l || []).map(p => Array.isArray(p) ? (p[1] ? `${p[0]} | ${p[1]}` : p[0]) : String(p)).filter(Boolean),
-        desc: info.d || '',
-        school: info.sc || '',
         talent: fromTalent.has(name),
+        ranks,
       });
     }
   });
@@ -255,19 +271,22 @@ function applyDiff(base, d = {}) {
 function applySpellDiff(base, d = {}) {
   const del = new Set(d.spdel || []);
   const out = [];
-  for (const s of base) {
-    if (del.has(s.oid)) continue;
-    const n = { ...clone(s), ...clone(d.sp?.[s.oid] || {}) };
-    for (const k of Object.keys(n)) if (n[k] === null && k !== 'level') delete n[k];
-    if (!Array.isArray(n.lines)) n.lines = [];
-    out.push(n);
+  for (const b of base) {
+    if (del.has(b.oid)) continue;
+    const ch = clone(d.sp?.[b.oid] || {});
+    const n = { ...clone(b) };
+    for (const k of ['name', 'icon', 'tab', 'talent', 'ranks']) if (k in ch && ch[k] !== null) n[k] = ch[k];
+    if (!('ranks' in ch) && R_KEYS.some(k => k in ch)) { // old single-rank edit: apply to the top rank
+      const top = n.ranks[n.ranks.length - 1];
+      for (const k of R_KEYS) if (k in ch) top[k] = ch[k] ?? (k === 'lines' ? [] : k === 'level' ? null : '');
+    }
+    out.push(ensureRanks(n));
   }
   for (const a of d.spadd || []) {
     const n = clone(a);
     n.oid = null; n.uid = a.uid || newUid('sn');
-    if (!Array.isArray(n.lines)) n.lines = [];
     n.tab = +n.tab || 0;
-    out.push(n);
+    out.push(ensureRanks(n));
   }
   return out;
 }
@@ -675,7 +694,8 @@ function renderSpells() {
     renderSpells();
   };
   const cols = tabs.map((name, tabi) => {
-    const list = S.spells.filter(s => (s.tab ?? 0) === tabi).sort((a, b) => (a.level ?? 99) - (b.level ?? 99) || a.name.localeCompare(b.name));
+    const lvl = sp => sp.ranks[0]?.level ?? 99;
+    const list = S.spells.filter(s => (s.tab ?? 0) === tabi).sort((a, b) => lvl(a) - lvl(b) || a.name.localeCompare(b.name));
     const shut = collapsed.has(name);
     const changed = list.filter(spellEdited).length;
     return h('div', { class: 'ab-col' + (shut ? ' shut' : '') },
@@ -698,8 +718,9 @@ function renderSpellCard(s) {
     h('span', { class: 'ab-icon' }, iconImg(s.icon), h('span', { class: 'badge-edited' })),
     h('span', { class: 'ab-text' },
       h('span', { class: 'ab-name' }, s.name, s.talent ? h('span', { class: 'ab-tag' }, 'talent') : null),
-      h('span', { class: 'ab-meta' }, [s.rank, s.level ? `Lv ${s.level}` : null].filter(Boolean).join(' · ') || ' '),
-      s.desc ? h('span', { class: 'ab-desc' }, s.desc) : null,
+      h('span', { class: 'ab-meta' }, [topRank(s).rank, s.ranks.length > 1 ? `${s.ranks.length} ranks` : null,
+        s.ranks[0]?.level ? `Lv ${s.ranks[0].level}${s.ranks.length > 1 && topRank(s).level ? '–' + topRank(s).level : ''}` : null].filter(Boolean).join(' · ') || ' '),
+      topRank(s).desc ? h('span', { class: 'ab-desc' }, topRank(s).desc) : null,
     ),
   );
   card.addEventListener('mouseenter', () => showSpellTip(s, card));
@@ -712,7 +733,8 @@ function renderSpellCard(s) {
 }
 
 function createSpell(tab) {
-  const s = { uid: newUid('sn'), oid: null, name: 'New Ability', icon: FALLBACK_ICON, rank: 'Rank 1', level: 60, lines: ['100 Mana | 30 yd range', 'Instant'], desc: 'Describe what this ability does.', tab };
+  const s = { uid: newUid('sn'), oid: null, name: 'New Ability', icon: FALLBACK_ICON, tab, talent: false,
+    ranks: [{ rank: 'Rank 1', level: 10, lines: ['50 Mana | 30 yd range', 'Instant'], desc: 'Describe what this ability does.' }] };
   edit(() => { S.spells.push(s); S.sel = s.uid; });
   setTimeout(() => { const n = $('#ed-name'); n?.focus(); n?.select(); }, 0);
 }
@@ -731,10 +753,10 @@ function talentToBaseline(uid) {
   const blank = { uid: newUid('n'), oid: null, name: 'New Talent', max: 1, row: t.row, col: t.col, icon: FALLBACK_ICON, desc: ['Describe what this talent does.'], passive: true, req: t.req || null };
   edit(() => {
     const existing = S.spells.find(s => s.name === t.name);
-    if (existing) { existing.talent = false; existing.icon = t.icon; existing.desc = t.desc[t.desc.length - 1] || existing.desc; }
+    if (existing) { existing.talent = false; existing.icon = t.icon; topRank(existing).desc = t.desc[t.desc.length - 1] || topRank(existing).desc; }
     else S.spells.push({
-      uid: newUid('sn'), oid: null, name: t.name, icon: t.icon, rank: t.max > 1 ? `Rank ${t.max}` : '',
-      level: null, lines: t.passive === false ? ['Instant'] : ['Passive'], desc: t.desc[t.desc.length - 1] || '', tab: tabi,
+      uid: newUid('sn'), oid: null, name: t.name, icon: t.icon, tab: tabi, talent: false,
+      ranks: [{ rank: '', level: null, lines: t.passive === false ? ['Instant'] : ['Passive'], desc: t.desc[t.desc.length - 1] || '' }],
     });
     tree.talents.splice(tree.talents.indexOf(t), 1);
     tree.talents.forEach(o => { if (o.req === t.name) o.req = blank.name; });
@@ -757,7 +779,7 @@ function spellToTalent(uid) {
   if (tree.talents.some(t => t.name === s.name)) return toast(`${tree.name} already has a talent called ${s.name}`);
   const spot = freeSlot(tree);
   if (!spot) return toast(`${tree.name} is full (7 × 4)`);
-  const t = { uid: newUid('n'), oid: null, name: s.name, max: 1, row: spot.r, col: spot.c, icon: s.icon, desc: [s.desc || ''], passive: false };
+  const t = { uid: newUid('n'), oid: null, name: s.name, max: 1, row: spot.r, col: spot.c, icon: s.icon, desc: [topRank(s).desc || ''], passive: false };
   edit(() => { s.talent = true; tree.talents.push(t); S.sel = t.uid; });
   toast(`${s.name} added to ${tree.name} at row ${spot.r}, column ${spot.c}. Drag it where you want it.`, 3500);
 }
@@ -851,13 +873,15 @@ function showTalentTip(t, anchor) {
 
 function showSpellTip(s, anchor) {
   const L = [];
-  L.push(`<div class="tt-row"><span class="tt-name">${esc(s.name)}</span><span class="tt-rank">${esc(s.rank || '')}</span></div>`);
-  for (const line of s.lines || []) {
+  const tr = topRank(s);
+  L.push(`<div class="tt-row"><span class="tt-name">${esc(s.name)}</span><span class="tt-rank">${esc(tr.rank || '')}</span></div>`);
+  for (const line of tr.lines || []) {
     const [l, r] = String(line).split(' | ');
     L.push(`<div class="tt-row"><span>${esc(l)}</span><span>${esc(r || '')}</span></div>`);
   }
-  if (s.desc) L.push(`<div class="tt-desc">${esc(s.desc)}</div>`);
-  if (s.level) L.push(`<div class="tt-rank">Highest rank learned at level ${esc(s.level)}</div>`);
+  if (tr.desc) L.push(`<div class="tt-desc">${esc(tr.desc)}</div>`);
+  if (s.ranks.length > 1) L.push(`<div class="tt-rank">${s.ranks.length} ranks, learned at level ${s.ranks.map(r => r.level ?? '?').join(', ')}</div>`);
+  else if (tr.level) L.push(`<div class="tt-rank">Learned at level ${esc(tr.level)}</div>`);
   if (s.talent) L.push('<div class="tt-rank">Comes from a talent</div>');
   if (spellEdited(s)) L.push(`<div class="tt-edited">${s.oid ? '● Changed from the original' : '● New ability'}</div>`);
   if (S.mode === 'build') L.push('<div class="tt-hint" style="color:#aaa">Click to edit</div>');
@@ -983,12 +1007,12 @@ function syncToSpell(t, sp, key) {
   if (!sp) return;
   if (key === 'name') sp.name = t.name;
   if (key === 'icon') sp.icon = t.icon;
-  if (key === 'desc') sp.desc = t.desc[t.desc.length - 1] ?? '';
+  if (key === 'desc') { sp.ranks = clone(sp.ranks); topRank(sp).desc = t.desc[t.desc.length - 1] ?? ''; }
 }
 function syncToTalent(sp, t, key) {
   if (!t) return;
   if (key === 'icon') t.icon = sp.icon;
-  if (key === 'desc') { const d = t.desc.slice(); d[Math.max(0, d.length - 1)] = sp.desc; t.desc = d; }
+  if (key === 'desc') { const d = t.desc.slice(); d[Math.max(0, d.length - 1)] = topRank(sp).desc; t.desc = d; }
   if (key === 'name') {
     const tree = findTalent(t.uid)?.tree;
     tree?.talents.forEach(o => { if (o !== t && o.req === t.name) o.req = sp.name; });
@@ -1284,29 +1308,34 @@ function statsToLines(st) {
   return out.concat(st.extra.filter(Boolean));
 }
 
-function renderSpellEditor(ed, s) {
-  const b = s.oid ? S.baseSpellIdx.get(s.oid) : null;
-  const onFocus = () => (S.pendingSnap = snapshot());
-  const inp = attrs => h('input', { onfocus: onFocus, ...attrs });
-  const tabs = S.spellTabs.length ? S.spellTabs : ['Abilities'];
-  const st = parseStats(s.lines);
-  const commit = () => liveSpellField(s, 'lines', statsToLines(st));
-  const sel = (opts, cur, onChange) => h('select', { onfocus: onFocus, onchange: e => { flushPending(); onChange(e.target.value); } },
+function statSummary(r) {
+  const st = parseStats(r.lines);
+  const bits = [];
+  if (st.costType && st.cost !== '') bits.push(st.costType === '% base mana' ? `${st.cost}% mana` : `${st.cost} ${st.costType}`);
+  if (st.cast === 'cast' && st.castTime !== '') bits.push(`${st.castTime}s cast`);
+  else if (st.cast) bits.push({ instant: 'Instant', passive: 'Passive', next: 'Next melee', channel: 'Channeled' }[st.cast]);
+  if (st.cd !== '' && +st.cd > 0) bits.push(`${st.cd} ${st.cdUnit} cd`);
+  return bits.join(' · ');
+}
+
+// Cost / range / cast / cooldown fields for one rank; calls onChange(lines) on every edit.
+function statsEditor(r, onFocus, onChange) {
+  const st = parseStats(r.lines);
+  const commit = () => onChange(statsToLines(st));
+  const sel = (opts, cur, set) => h('select', { onfocus: onFocus, onchange: e => { flushPending(); set(e.target.value); } },
     ...opts.map(([v, n]) => h('option', { value: v, selected: v === cur }, n)));
   const num = (key, ph, show = true) => {
-    const n = inp({ type: 'number', min: 0, step: 'any', value: st[key], placeholder: ph, class: 'stat-num', oninput: e => { st[key] = e.target.value; commit(); } });
+    const n = h('input', { type: 'number', min: 0, step: 'any', value: st[key], placeholder: ph, class: 'stat-num', onfocus: onFocus, oninput: e => { st[key] = e.target.value; commit(); } });
     n.hidden = !show;
     return n;
   };
-
   const costNum = num('cost', 'amount', !!st.costType);
   const rangeMin = num('rangeMin', 'min', st.range === 'ranged');
   const rangeMax = num('rangeMax', 'yd', st.range === 'ranged');
   const castNum = num('castTime', 'sec', st.cast === 'cast');
-  const cdNum = num('cd', '0');
-  const statsGrid = h('div', { class: 'stats-grid' },
+  return h('div', { class: 'stats-grid' },
     h('label', {}, 'Cost'), h('div', { class: 'stat-row' },
-      sel([['', 'No cost'], ...RESOURCES.map(r => [r, r]), ['% base mana', '% of base mana']], st.costType, v => { st.costType = v; costNum.hidden = !v; if (v && st.cost === '') { st.cost = '10'; costNum.value = '10'; } commit(); }),
+      sel([['', 'No cost'], ...RESOURCES.map(x => [x, x]), ['% base mana', '% of base mana']], st.costType, v => { st.costType = v; costNum.hidden = !v; if (v && st.cost === '') { st.cost = '10'; costNum.value = '10'; } commit(); }),
       costNum),
     h('label', {}, 'Range'), h('div', { class: 'stat-row' },
       sel([['', 'None / self'], ['melee', 'Melee'], ['ranged', 'Ranged'], ['unlimited', 'Unlimited']], st.range, v => {
@@ -1323,13 +1352,78 @@ function renderSpellEditor(ed, s) {
       }),
       castNum),
     h('label', {}, 'Cooldown'), h('div', { class: 'stat-row' },
-      cdNum,
+      num('cd', '0'),
       sel([['sec', 'sec'], ['min', 'min'], ['hr', 'hr']], st.cdUnit, v => { st.cdUnit = v; commit(); })),
     h('label', {}, 'Other lines'), h('textarea', {
       class: 'stat-extra', rows: 2, onfocus: onFocus, value: st.extra.join('\n'), placeholder: 'e.g. Requires Bows',
       oninput: e => { st.extra = e.target.value.split('\n').map(x => x.trim()).filter(Boolean); commit(); },
     }),
   );
+}
+
+const openRanks = new Map(); // spell uid -> Set of open rank indexes
+const relabel = ranks => ranks.forEach((r, i) => { if (/^Rank \d+$/.test(r.rank) || (!r.rank && ranks.length > 1)) r.rank = `Rank ${i + 1}`; });
+
+function renderSpellEditor(ed, s) {
+  const b = s.oid ? S.baseSpellIdx.get(s.oid) : null;
+  const onFocus = () => (S.pendingSnap = snapshot());
+  const inp = attrs => h('input', { onfocus: onFocus, ...attrs });
+  const tabs = S.spellTabs.length ? S.spellTabs : ['Abilities'];
+  if (!openRanks.has(s.uid)) openRanks.set(s.uid, new Set([s.ranks.length - 1]));
+  const open = openRanks.get(s.uid);
+
+  // live edit of one rank's field (typing); top-rank text stays in sync with a same-named talent
+  const liveRank = (i, key, value, summaryEl) => {
+    flushPending();
+    s.ranks[i][key] = value;
+    if (key === 'desc' && i === s.ranks.length - 1) syncToTalent(s, linkedTalent(s), 'desc');
+    if (summaryEl) summaryEl.textContent = rankSummaryText(s.ranks[i]);
+    saveEdits();
+    renderSpells();
+    if (key === 'desc' && linkedTalent(s)) renderTrees();
+    renderChanges();
+  };
+  const rankSummaryText = r => [r.level ? `Lv ${r.level}` : null, statSummary(r)].filter(Boolean).join(' · ');
+
+  const addRank = () => edit(() => {
+    const last = topRank(s);
+    const n = clone(last);
+    const m = String(last.rank).match(/^Rank (\d+)$/);
+    n.rank = m ? `Rank ${+m[1] + 1}` : (s.ranks.length ? `Rank ${s.ranks.length + 1}` : 'Rank 1');
+    if (s.ranks.length === 1 && !last.rank) last.rank = 'Rank 1';
+    s.ranks.push(n);
+    open.clear(); open.add(s.ranks.length - 1);
+  });
+  const removeRank = i => {
+    if (s.ranks.length <= 1) return toast('An ability needs at least one rank');
+    edit(() => {
+      s.ranks.splice(i, 1);
+      relabel(s.ranks);
+      if (s.ranks.length === 1 && s.ranks[0].rank === 'Rank 1' && !b?.ranks?.[0]?.rank) s.ranks[0].rank = '';
+      open.delete(i);
+    });
+  };
+
+  const rankCards = s.ranks.map((r, i) => {
+    const summary = h('span', { class: 'rk-sum' }, rankSummaryText(r));
+    const isOpen = open.has(i);
+    const body = isOpen ? h('div', { class: 'rk-body' },
+      h('div', { class: 'row-fields two' },
+        h('label', { class: 'field' }, 'Label', inp({ value: r.rank, placeholder: s.ranks.length > 1 ? `Rank ${i + 1}` : '(none)', oninput: e => liveRank(i, 'rank', e.target.value) })),
+        h('label', { class: 'field' }, 'Learned at level', inp({ type: 'number', min: 1, max: 60, value: r.level ?? '', oninput: e => liveRank(i, 'level', e.target.value ? +e.target.value : null, summary) })),
+      ),
+      statsEditor(r, onFocus, lines => liveRank(i, 'lines', lines, summary)),
+      h('label', { class: 'field', style: { marginTop: '8px' } }, 'Description',
+        h('textarea', { onfocus: onFocus, rows: 4, value: r.desc, oninput: e => liveRank(i, 'desc', e.target.value) })),
+    ) : null;
+    return h('div', { class: 'rk' + (isOpen ? ' open' : '') },
+      h('div', { class: 'rk-head', onclick: () => { isOpen ? open.delete(i) : open.add(i); renderEditor(); } },
+        h('span', { class: 'rk-caret' }, isOpen ? '▾' : '▸'),
+        h('b', {}, r.rank || (s.ranks.length > 1 ? `Rank ${i + 1}` : 'Only rank')),
+        summary,
+        h('button', { class: 'small-btn rk-del', title: 'Remove this rank', onclick: e => { e.stopPropagation(); removeRank(i); } }, '✕')),
+      body);
+  });
 
   ed.replaceChildren(...[
     h('h3', {}, s.oid ? 'Edit ability' : 'New ability', h('button', { class: 'small-btn', onclick: () => select(null) }, 'Close')),
@@ -1338,23 +1432,22 @@ function renderSpellEditor(ed, s) {
       h('label', { class: 'field grow' }, 'Name', inp({ id: 'ed-name', value: s.name, oninput: e => liveSpellField(s, 'name', e.target.value) })),
     ),
     linkNote(linkedTalent(s), 'talent'),
-    h('div', { class: 'row-fields three' },
+    h('div', { class: 'row-fields two' },
       h('label', { class: 'field' }, 'Spellbook tab', h('select', { onchange: e => edit(() => { s.tab = +e.target.value; }, { editor: false }) },
         ...tabs.map((n, i) => h('option', { value: i, selected: i === s.tab }, n)))),
-      h('label', { class: 'field' }, 'Rank', inp({ value: s.rank || '', placeholder: 'Rank 1', oninput: e => liveSpellField(s, 'rank', e.target.value) })),
-      h('label', { class: 'field' }, 'Learned at level', inp({ type: 'number', min: 1, max: 60, value: s.level ?? '', oninput: e => liveSpellField(s, 'level', e.target.value ? +e.target.value : null) })),
+      h('label', { class: 'field check', style: { alignSelf: 'end' } }, h('input', { type: 'checkbox', checked: !!s.talent, onchange: e => edit(() => { s.talent = e.target.checked; }, { editor: false }) }), 'Learned from a talent'),
     ),
-    h('label', { class: 'field check' }, h('input', { type: 'checkbox', checked: !!s.talent, onchange: e => edit(() => { s.talent = e.target.checked; }, { editor: false }) }), 'Learned from a talent'),
     h('div', { class: 'ed-section' },
-      h('div', { class: 'ed-section-title' }, 'Cost, range, cast, cooldown'),
-      statsGrid),
-    h('label', { class: 'field', style: { marginTop: '10px' } }, 'Description (highest rank)',
-      h('textarea', { onfocus: onFocus, rows: 5, value: s.desc || '', oninput: e => liveSpellField(s, 'desc', e.target.value) })),
+      h('div', { class: 'ed-section-title' }, `Ranks (${s.ranks.length})`,
+        h('span', {},
+          h('button', { class: 'small-btn', onclick: () => { s.ranks.forEach((_, i) => open.add(i)); renderEditor(); } }, 'Open all'), ' ',
+          h('button', { class: 'small-btn', onclick: addRank, title: 'Add a rank (copies the last one)' }, '+ Add rank'))),
+      h('div', { class: 'rk-list' }, ...rankCards)),
     b ? h('div', { class: 'ed-section' },
-      h('div', { class: 'ed-section-title' }, 'Original',
-        spellEdited(s) ? h('button', { class: 'small-btn', onclick: () => revertSpell(s.uid) }, 'Revert') : null),
-      h('div', { class: 'orig', html: `<b>${esc(b.name)}</b> ${esc(b.rank)}${b.level ? ` · level ${esc(b.level)}` : ''}${b.talent ? ' · from a talent' : ''}<br>` +
-        (b.lines || []).map(esc).join('<br>') + (b.lines?.length ? '<br>' : '') + esc(b.desc) }),
+      h('div', { class: 'ed-section-title' }, 'Original'),
+      h('div', { class: 'orig', html: `<b>${esc(b.name)}</b>${b.talent ? ' · from a talent' : ''} · ${b.ranks.length} rank${b.ranks.length > 1 ? 's' : ''}<br>` +
+        b.ranks.map(r => `<span class="dim">${esc(r.rank || '—')}${r.level ? ` · Lv ${esc(r.level)}` : ''}${r.lines.length ? ' · ' + esc(r.lines.join(' · ')) : ''}</span>`).join('<br>') +
+        `<br>${esc(topRank(b).desc)}` }),
     ) : null,
     h('div', { class: 'ed-buttons' },
       b ? h('button', { class: 'revert-btn', id: 'ed-revert', disabled: !spellEdited(s), onclick: () => revertSpell(s.uid), title: 'Undo every change to this ability' }, '↺ Revert ability') : null,
@@ -1448,16 +1541,26 @@ function describeChanges() {
     const b = S.baseSpellIdx.get(oid);
     const cur = findSpell('s:' + oid) || S.spells.find(s => s.oid === oid);
     const bits = [];
+    let detail = null;
     if ('name' in ch) bits.push(`renamed to <b>${esc(ch.name)}</b>`);
     if ('icon' in ch) bits.push('new icon');
-    if ('rank' in ch) bits.push(`rank: ${esc(ch.rank)}`);
-    if ('level' in ch) bits.push(`level ${esc(b.level)} → ${esc(ch.level)}`);
-    if ('lines' in ch) bits.push('tooltip lines changed');
     if ('tab' in ch) bits.push(`moved to ${esc(S.spellTabs[ch.tab])}`);
     if ('talent' in ch) bits.push(ch.talent ? 'now from a talent' : '<b>now baseline</b>');
-    if ('desc' in ch) bits.push('text changed');
-    out.push({ kind: 'ability', uid: cur?.uid, act: ['Revert', () => revertSpell(cur?.uid)], icon: cur?.icon, title: b.name, sub: 'ability', html: bits.join(' · '),
-      detail: 'desc' in ch ? { from: b.desc, to: ch.desc } : null });
+    if ('ranks' in ch && cur) {
+      const A = b.ranks, B = cur.ranks;
+      if (A.length !== B.length) bits.push(`ranks ${A.length} → ${B.length}`);
+      const per = [];
+      for (let i = 0; i < Math.min(A.length, B.length); i++) {
+        const what = [];
+        if (!same(A[i].level, B[i].level)) what.push(`level ${A[i].level ?? '–'} → ${B[i].level ?? '–'}`);
+        if (!same(A[i].lines, B[i].lines)) what.push('cost/cast');
+        if (!same(A[i].desc, B[i].desc)) { what.push('text'); if (!detail) detail = { from: A[i].desc, to: B[i].desc }; }
+        if (!same(A[i].rank, B[i].rank)) what.push('label');
+        if (what.length) per.push(`${esc(B[i].rank || 'rank ' + (i + 1))}: ${what.join(', ')}`);
+      }
+      if (per.length) bits.push(per.join(' · '));
+    }
+    out.push({ kind: 'ability', uid: cur?.uid, act: ['Revert', () => revertSpell(cur?.uid)], icon: cur?.icon, title: b.name, sub: 'ability', html: bits.join(' · ') || 'changed', detail });
   }
   for (const a of d.spadd || []) out.push({ kind: 'new', uid: a.uid, act: ['Delete', () => deleteSpell(a.uid)], icon: a.icon, title: a.name, sub: 'ability', html: 'new ability' });
   for (const oid of d.spdel || []) out.push({ kind: 'removed', act: ['Restore', () => restoreSpell(oid)], icon: S.baseSpellIdx.get(oid).icon, title: oid, sub: 'ability', html: 'ability removed' });

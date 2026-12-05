@@ -415,3 +415,14 @@ body:not(.mode-edit) #btnRestoreAll { display: none !important; }
 .pub-opt { display: flex; align-items: center; gap: 8px; font-size: 13px; flex-wrap: wrap; }
 .pub-opt input { width: auto; }
 .pub-opt select { flex: 1; min-width: 180px; }
+
+/* ---------- ability ranks ---------- */
+.rk-list { display: flex; flex-direction: column; gap: 6px; }
+.rk { border: 1px solid var(--line); border-radius: 7px; background: #0004; }
+.rk.open { border-color: #c77dff55; }
+.rk-head { display: flex; align-items: center; gap: 8px; padding: 6px 8px; cursor: pointer; font-size: 13px; }
+.rk-head:hover { background: #ffffff08; }
+.rk-caret { color: var(--muted); width: 10px; }
+.rk-sum { flex: 1; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rk-del { color: var(--red); padding: 0 6px; }
+.rk-body { padding: 4px 10px 10px; border-top: 1px solid var(--line); }
