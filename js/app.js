@@ -1007,12 +1007,19 @@ function syncToSpell(t, sp, key) {
   if (!sp) return;
   if (key === 'name') sp.name = t.name;
   if (key === 'icon') sp.icon = t.icon;
-  if (key === 'desc') { sp.ranks = clone(sp.ranks); topRank(sp).desc = t.desc[t.desc.length - 1] ?? ''; }
+  if (key === 'desc') {
+    sp.ranks = clone(sp.ranks);
+    if (sp.ranks.length >= t.max) t.desc.forEach((d, i) => { if (sp.ranks[i]) sp.ranks[i].desc = d; });
+    else topRank(sp).desc = t.desc[t.desc.length - 1] ?? '';
+  }
 }
 function syncToTalent(sp, t, key) {
   if (!t) return;
   if (key === 'icon') t.icon = sp.icon;
-  if (key === 'desc') { const d = t.desc.slice(); d[Math.max(0, d.length - 1)] = topRank(sp).desc; t.desc = d; }
+  if (key === 'desc') {
+    if (t.max <= sp.ranks.length) t.desc = sp.ranks.slice(0, t.max).map(r => r.desc);
+    else { const d = t.desc.slice(); d[d.length - 1] = topRank(sp).desc; t.desc = d; }
+  }
   if (key === 'name') {
     const tree = findTalent(t.uid)?.tree;
     tree?.talents.forEach(o => { if (o !== t && o.req === t.name) o.req = sp.name; });
@@ -1130,7 +1137,7 @@ function renderTalentEditor(ed, { t, ti, tree }) {
     h('select', { onchange: e => onSet(+e.target.value) },
       ...Array.from({ length: max }, (_, i) => h('option', { value: i + 1, selected: cur === i + 1 }, String(i + 1)))));
 
-  const rankSection = renderRankText(t, onFocus);
+  const rankSection = renderRankText(textCtx('talent', t), onFocus);
 
   ed.replaceChildren(...[
     h('h3', {}, t.oid ? 'Edit talent' : 'New talent', h('button', { class: 'small-btn', onclick: () => select(null), title: 'Esc' }, 'Close')),
@@ -1177,33 +1184,60 @@ function renderTalentEditor(ed, { t, ti, tree }) {
 }
 
 // One description box + a value row per {token}: start value, increase per rank, and each rank's value.
-function renderRankText(t, onFocus) {
-  if (!rankEd || rankEd.uid !== t.uid || JSON.stringify(renderRanks(rankEd.tpl, rankEd.vals, t.max)) !== JSON.stringify(t.desc)) {
-    rankEd = { uid: t.uid, ...parseRanks(t.desc) };
+// Text context for a talent or ability. A talent and a same-named ability share one text:
+// the one with more ranks owns it; the talent shows the ability's first ranks.
+function textCtx(kind, obj) {
+  const t = kind === 'talent' ? obj : linkedTalent(obj);
+  const sp = kind === 'spell' ? obj : linkedSpell(obj);
+  if (sp && (!t || sp.ranks.length >= t.max)) {
+    return {
+      key: sp.uid, count: sp.ranks.length, descs: sp.ranks.map(r => r.desc),
+      title: t && sp.ranks.length > 1 ? `Description · all ${sp.ranks.length} ranks of ${sp.name}` : 'Description',
+      note: t ? (kind === 'talent'
+        ? `Shared with the ${sp.name} ability. ${t.max === 1 ? 'The talent shows rank 1.' : `The talent shows ranks 1–${t.max}.`}`
+        : `Shared with the ${t.name} talent, which shows ${t.max === 1 ? 'rank 1' : `ranks 1–${t.max}`}.`) : null,
+      apply: d => {
+        flushPending();
+        sp.ranks = sp.ranks.map((r, i) => ({ ...r, desc: d[i] ?? r.desc }));
+        if (t) syncToTalent(sp, t, 'desc');
+        saveEdits(); renderSpells(); if (t) renderTrees(); renderChanges();
+      },
+    };
+  }
+  return {
+    key: t.uid, count: t.max, descs: t.desc, title: 'Description',
+    note: sp ? `Shared with the ${sp.name} ability.` : null,
+    apply: d => liveTalentField(t, 'desc', d),
+  };
+}
+
+function renderRankText(ctx, onFocus) {
+  if (!rankEd || rankEd.uid !== ctx.key || JSON.stringify(renderRanks(rankEd.tpl, rankEd.vals, ctx.count)) !== JSON.stringify(ctx.descs)) {
+    rankEd = { uid: ctx.key, ...parseRanks(ctx.descs) };
   }
   const R = rankEd;
-  const multi = t.max > 1;
+  const multi = ctx.count > 1;
   const preview = h('ol', { class: 'rank-preview' });
   const tokenBox = h('div', { class: 'tokens' });
 
   const apply = () => {
-    const d = renderRanks(R.tpl, R.vals, t.max);
+    const d = renderRanks(R.tpl, R.vals, ctx.count);
     R.ok = true;
-    liveTalentField(t, 'desc', d);
+    ctx.apply(d);
     drawPreview();
   };
   const drawPreview = () => {
-    const d = renderRanks(R.tpl, R.vals, t.max);
+    const d = renderRanks(R.tpl, R.vals, ctx.count);
     preview.replaceChildren(...(multi ? d.map(x => h('li', {}, x)) : []));
     preview.hidden = !multi;
   };
   const ensureVals = () => {
-    for (const L of tokensIn(R.tpl)) if (!R.vals[L]) R.vals[L] = Array.from({ length: t.max }, (_, i) => i + 1);
+    for (const L of tokensIn(R.tpl)) if (!R.vals[L]) R.vals[L] = Array.from({ length: ctx.count }, (_, i) => i + 1);
   };
   const drawTokens = () => {
     const toks = tokensIn(R.tpl);
     tokenBox.replaceChildren(...toks.map(L => {
-      const arr = (R.vals[L] = fitVals(R.vals[L] || [1], t.max));
+      const arr = (R.vals[L] = fitVals(R.vals[L] || [1], ctx.count));
       const st = stepOf(arr);
       const startIn = h('input', { type: 'number', step: 'any', value: fmtNum(arr[0]), onfocus: onFocus, title: 'Value at rank 1' });
       const stepIn = h('input', { type: 'number', step: 'any', value: st == null ? '' : fmtNum(st), placeholder: 'mixed', onfocus: onFocus, title: 'Added each rank' });
@@ -1222,7 +1256,7 @@ function renderRankText(t, onFocus) {
       const fill = () => {
         const a = parseFloat(startIn.value), d = parseFloat(stepIn.value);
         if (!isFinite(a)) return;
-        R.vals[L] = Array.from({ length: t.max }, (_, i) => +(a + (isFinite(d) ? d : 0) * i).toFixed(2));
+        R.vals[L] = Array.from({ length: ctx.count }, (_, i) => +(a + (isFinite(d) ? d : 0) * i).toFixed(2));
         R.vals[L].forEach((v, i) => (cells[i].value = fmtNum(v)));
         apply();
       };
@@ -1260,11 +1294,12 @@ function renderRankText(t, onFocus) {
 
   drawTokens(); drawPreview();
   return h('div', { class: 'ed-section' },
-    h('div', { class: 'ed-section-title' }, 'Description',
+    h('div', { class: 'ed-section-title' }, ctx.title || 'Description',
       h('button', { class: 'small-btn', title: 'Insert a value that changes per rank', onclick: insertToken }, '+ {x} value')),
     h('div', { class: 'hint' }, multi
       ? 'Write it once. Put {a}, {b}… where a number changes per rank, then set its rank 1 value and how much it goes up each rank.'
       : 'Single-rank talent: {a} tokens work here too.'),
+    ctx.note ? h('div', { class: 'hint link-hint' }, ctx.note) : null,
     R.ok ? null : h('div', { class: 'hint warn' }, 'The ranks had different wording; editing here makes every rank use this text.'),
     area,
     tokenBox,
@@ -1413,8 +1448,7 @@ function renderSpellEditor(ed, s) {
         h('label', { class: 'field' }, 'Learned at level', inp({ type: 'number', min: 1, max: 60, value: r.level ?? '', oninput: e => liveRank(i, 'level', e.target.value ? +e.target.value : null, summary) })),
       ),
       statsEditor(r, onFocus, lines => liveRank(i, 'lines', lines, summary)),
-      h('label', { class: 'field', style: { marginTop: '8px' } }, 'Description',
-        h('textarea', { onfocus: onFocus, rows: 4, value: r.desc, oninput: e => liveRank(i, 'desc', e.target.value) })),
+      h('div', { class: 'rk-text' }, h('span', { class: 'dim' }, 'Text: '), r.desc || '—'),
     ) : null;
     return h('div', { class: 'rk' + (isOpen ? ' open' : '') },
       h('div', { class: 'rk-head', onclick: () => { isOpen ? open.delete(i) : open.add(i); renderEditor(); } },
@@ -1437,6 +1471,7 @@ function renderSpellEditor(ed, s) {
         ...tabs.map((n, i) => h('option', { value: i, selected: i === s.tab }, n)))),
       h('label', { class: 'field check', style: { alignSelf: 'end' } }, h('input', { type: 'checkbox', checked: !!s.talent, onchange: e => edit(() => { s.talent = e.target.checked; }, { editor: false }) }), 'Learned from a talent'),
     ),
+    renderRankText(textCtx('spell', s), onFocus),
     h('div', { class: 'ed-section' },
       h('div', { class: 'ed-section-title' }, `Ranks (${s.ranks.length})`,
         h('span', {},
