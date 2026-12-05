@@ -124,3 +124,6 @@ $$;
 
 revoke all on function public.vote(uuid, uuid, boolean) from public;
 grant execute on function public.vote(uuid, uuid, boolean) to anon, authenticated;
+
+-- Make the API see the new functions right away
+notify pgrst, 'reload schema';
