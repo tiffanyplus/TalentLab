@@ -1065,19 +1065,19 @@ const tokensIn = tpl => [...new Set([...String(tpl).matchAll(/\{([a-z])\}/g)].ma
 // Per-rank texts -> one text where every number that changes between ranks becomes {a}, {b}, …
 function parseRanks(desc) {
   const last = desc[desc.length - 1] || '';
-  if (desc.length < 2) return { tpl: last, vals: {}, ok: true };
+  if (desc.length < 2) return { tpl: last, vals: {}, dec: {}, ok: true };
   const all = desc.map(x => String(x ?? '').split(/(\d+(?:\.\d+)?)/));
-  if (!all.every(a => a.length === all[0].length)) return { tpl: last, vals: {}, ok: false };
+  if (!all.every(a => a.length === all[0].length)) return { tpl: last, vals: {}, dec: {}, ok: false };
   let tpl = '', k = 0;
-  const vals = {};
+  const vals = {}, dec = {};
   for (let i = 0; i < all[0].length; i++) {
     const v = all.map(a => a[i]);
     const same = v.every(x => x === v[0]);
-    if (i % 2 === 0) { if (!same) return { tpl: last, vals: {}, ok: false }; tpl += v[0]; }
+    if (i % 2 === 0) { if (!same) return { tpl: last, vals: {}, dec: {}, ok: false }; tpl += v[0]; }
     else if (same) tpl += v[0];
-    else { const L = LETTERS[k++] || 'z'; tpl += `{${L}}`; vals[L] = v.map(Number); }
+    else { const L = LETTERS[k++] || 'z'; tpl += `{${L}}`; vals[L] = v.map(Number); dec[L] = Math.max(...v.map(decimalsOf)); }
   }
-  return { tpl, vals, ok: true };
+  return { tpl, vals, dec, ok: true };
 }
 function stepOf(arr) {
   if (arr.length < 2) return null;
@@ -1090,8 +1090,15 @@ function fitVals(arr, max) {
   while (out.length < max) out.push(out.length ? +(out[out.length - 1] + st).toFixed(2) : 1);
   return out;
 }
-function renderRanks(tpl, vals, max) {
-  return Array.from({ length: max }, (_, i) => String(tpl).replace(/\{([a-z])\}/g, (m, L) => vals[L] ? fmtNum(vals[L][i]) : m));
+const decimalsOf = x => (String(x).split('.')[1] || '').length;
+// Keep the original number style: if the text said 1.0, keep writing 1.0 (unless the value needs more decimals)
+function fmtTok(v, d = 0) {
+  if (typeof v !== 'number' || !isFinite(v)) return String(v ?? '?');
+  const natural = String(+v.toFixed(4));
+  return decimalsOf(natural) >= d ? natural : v.toFixed(d);
+}
+function renderRanks(tpl, vals, max, dec = {}) {
+  return Array.from({ length: max }, (_, i) => String(tpl).replace(/\{([a-z])\}/g, (m, L) => vals[L] ? fmtTok(vals[L][i], dec[L] || 0) : m));
 }
 let rankEd = null; // { uid, tpl, vals, ok } for the talent open in the editor
 
@@ -1154,7 +1161,7 @@ function renderTalentEditor(ed, { t, ti, tree }) {
         t.max = v;
         if (rankEd?.uid === t.uid && rankEd.ok) {
           for (const L of Object.keys(rankEd.vals)) rankEd.vals[L] = fitVals(rankEd.vals[L], v);
-          t.desc = renderRanks(rankEd.tpl, rankEd.vals, v);
+          t.desc = renderRanks(rankEd.tpl, rankEd.vals, v, rankEd.dec);
         } else {
           const d = t.desc.slice(0, v);
           while (d.length < v) d.push(d[d.length - 1] ?? '');
@@ -1191,7 +1198,7 @@ function textCtx(kind, obj) {
   const sp = kind === 'spell' ? obj : linkedSpell(obj);
   if (sp && (!t || sp.ranks.length >= t.max)) {
     return {
-      key: sp.uid, count: sp.ranks.length, descs: sp.ranks.map(r => r.desc),
+      key: sp.uid, count: sp.ranks.length, descs: sp.ranks.map(r => r.desc), base: sp.oid ? S.baseSpellIdx.get(sp.oid)?.ranks.map(r => r.desc) : null,
       title: t && sp.ranks.length > 1 ? `Description · all ${sp.ranks.length} ranks of ${sp.name}` : 'Description',
       note: t ? (kind === 'talent'
         ? `Shared with the ${sp.name} ability. ${t.max === 1 ? 'The talent shows rank 1.' : `The talent shows ranks 1–${t.max}.`}`
@@ -1205,15 +1212,17 @@ function textCtx(kind, obj) {
     };
   }
   return {
-    key: t.uid, count: t.max, descs: t.desc, title: 'Description',
+    key: t.uid, count: t.max, descs: t.desc, base: t.oid ? S.baseIdx.get(t.oid)?.desc : null, title: 'Description',
     note: sp ? `Shared with the ${sp.name} ability.` : null,
     apply: d => liveTalentField(t, 'desc', d),
   };
 }
 
 function renderRankText(ctx, onFocus) {
-  if (!rankEd || rankEd.uid !== ctx.key || JSON.stringify(renderRanks(rankEd.tpl, rankEd.vals, ctx.count)) !== JSON.stringify(ctx.descs)) {
+  if (!rankEd || rankEd.uid !== ctx.key || JSON.stringify(renderRanks(rankEd.tpl, rankEd.vals, ctx.count, rankEd.dec)) !== JSON.stringify(ctx.descs)) {
     rankEd = { uid: ctx.key, ...parseRanks(ctx.descs) };
+    // also take the number style from the original data (repairs texts where 1.0 had become 1)
+    if (ctx.base) { const b = parseRanks(ctx.base); for (const L in b.dec) if (L in rankEd.dec) rankEd.dec[L] = Math.max(rankEd.dec[L], b.dec[L]); }
   }
   const R = rankEd;
   const multi = ctx.count > 1;
@@ -1221,13 +1230,13 @@ function renderRankText(ctx, onFocus) {
   const tokenBox = h('div', { class: 'tokens' });
 
   const apply = () => {
-    const d = renderRanks(R.tpl, R.vals, ctx.count);
+    const d = renderRanks(R.tpl, R.vals, ctx.count, R.dec);
     R.ok = true;
     ctx.apply(d);
     drawPreview();
   };
   const drawPreview = () => {
-    const d = renderRanks(R.tpl, R.vals, ctx.count);
+    const d = renderRanks(R.tpl, R.vals, ctx.count, R.dec);
     preview.replaceChildren(...(multi ? d.map(x => h('li', {}, x)) : []));
     preview.hidden = !multi;
   };
@@ -1603,20 +1612,26 @@ function describeChanges() {
 }
 
 // Word-level diff: returns [[type, text]] with type '=', '-' or '+', changes grouped per hunk.
+const NUM_RE = /^(\d+(?:\.\d+)?)(%?)$/;
+function eqTok(x, y) {
+  if (x === y) return true;
+  const a = NUM_RE.exec(x), b = NUM_RE.exec(y);
+  return !!(a && b && a[2] === b[2] && +a[1] === +b[1]);
+}
 function wordDiff(a, b) {
   const tok = x => String(x ?? '').match(/\s+|\d+(?:\.\d+)?%?|[A-Za-z\u00C0-\u024F'’-]+|[^\s]/g) || [];
   const A = tok(a), B = tok(b);
   const n = A.length, m = B.length;
   const L = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
   for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--)
-    L[i][j] = A[i] === B[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+    L[i][j] = eqTok(A[i], B[j]) ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
   const out = [];
   let del = '', ins = '';
   const flush = () => { if (del) out.push(['-', del]); if (ins) out.push(['+', ins]); del = ins = ''; };
   const same = t => { flush(); const last = out[out.length - 1]; last && last[0] === '=' ? (last[1] += t) : out.push(['=', t]); };
   let i = 0, j = 0;
   while (i < n && j < m) {
-    if (A[i] === B[j]) { same(A[i]); i++; j++; }
+    if (eqTok(A[i], B[j])) { same(B[j]); i++; j++; }
     else if (L[i + 1][j] >= L[i][j + 1]) del += A[i++];
     else ins += B[j++];
   }
