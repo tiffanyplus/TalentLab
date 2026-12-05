@@ -12,9 +12,9 @@
   --blue: #5aa9ff;
   --edit: #c77dff;
 
-  --cell: 50px;
-  --gap-x: 18px;
-  --gap-y: 16px;
+  --cell: 56px;
+  --gap-x: 28px;
+  --gap-y: 20px;
   --cols: 4;
   --rows: 7;
 
@@ -95,14 +95,14 @@ body.mode-edit .seg-btn.active { background: #2c1840; color: var(--edit); border
 
 /* ---------- layout ---------- */
 .layout { display: flex; gap: 20px; padding: 20px; align-items: flex-start; justify-content: center; }
-.workspace { display: flex; flex-direction: column; gap: 22px; min-width: 0; }
-.trees { display: flex; gap: 18px; flex-wrap: wrap; justify-content: center; }
+.workspace { display: flex; flex-direction: column; gap: 22px; min-width: 0; width: fit-content; max-width: 100%; }
+.trees { display: flex; gap: 32px; flex-wrap: wrap; justify-content: center; }
 .side { width: 340px; flex-shrink: 0; display: flex; flex-direction: column; gap: 14px; position: sticky; top: 66px; max-height: calc(100vh - 80px); }
 .side-right { width: 380px; }
 .side-right:has(.editor[hidden]) { display: none; }
 .side-left .changes { max-height: calc(100vh - 80px); }
 .tree {
-  background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px 18px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 26px 24px;
   position: relative; overflow: hidden;
 }
 .tree::before {
@@ -298,7 +298,7 @@ body.mode-edit .talent.selected { border-color: var(--edit); box-shadow: 0 0 0 3
 .saves-list li span { flex: 1; }
 .saves-list small { color: var(--muted); }
 
-@media (max-width: 1700px) {
+@media (max-width: 1840px) {
   .layout { flex-wrap: wrap; }
   .side-left { order: 3; position: static; width: 100%; max-height: none; }
   .side-left .changes ul { max-height: 40vh; }
@@ -311,6 +311,7 @@ body.mode-edit .talent.selected { border-color: var(--edit); box-shadow: 0 0 0 3
 }
 @media (max-width: 700px) {
   :root { --cell: 42px; --gap-x: 12px; --gap-y: 12px; }
+  .tree { padding: 12px 14px 18px; }
   .brand-sub { display: none; }
   .actions { margin-left: 0; }
 }
@@ -400,3 +401,7 @@ body:not(.mode-edit) #btnRestoreAll { display: none !important; }
 
 .pub-points { margin: 4px 0 12px; }
 .browse-pts { color: var(--gold); }
+
+/* abilities take the trees' width instead of stretching the page */
+.abilities { contain: inline-size; }
+.ab-cols { grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
