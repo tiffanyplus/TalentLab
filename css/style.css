@@ -405,3 +405,8 @@ body:not(.mode-edit) #btnRestoreAll { display: none !important; }
 /* abilities take the trees' width instead of stretching the page */
 .abilities { contain: inline-size; }
 .ab-cols { grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+
+/* inline text diff in the changes window */
+.chg-diff { margin-top: 5px; font-size: 12px; line-height: 1.5; color: #9a9384; white-space: pre-wrap; }
+.chg-diff del { color: #e07a7a; background: #e5534b22; text-decoration: line-through; text-decoration-color: #e07a7a99; border-radius: 3px; padding: 0 1px; }
+.chg-diff ins { color: #7fe39a; background: #3ddc6b26; text-decoration: none; border-radius: 3px; padding: 0 1px; font-weight: 600; }

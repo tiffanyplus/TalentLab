@@ -1464,6 +1464,36 @@ function describeChanges() {
   return out;
 }
 
+// Word-level diff: returns [[type, text]] with type '=', '-' or '+', changes grouped per hunk.
+function wordDiff(a, b) {
+  const tok = x => String(x ?? '').match(/\s+|\d+(?:\.\d+)?%?|[A-Za-z\u00C0-\u024F'’-]+|[^\s]/g) || [];
+  const A = tok(a), B = tok(b);
+  const n = A.length, m = B.length;
+  const L = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--)
+    L[i][j] = A[i] === B[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const out = [];
+  let del = '', ins = '';
+  const flush = () => { if (del) out.push(['-', del]); if (ins) out.push(['+', ins]); del = ins = ''; };
+  const same = t => { flush(); const last = out[out.length - 1]; last && last[0] === '=' ? (last[1] += t) : out.push(['=', t]); };
+  let i = 0, j = 0;
+  while (i < n && j < m) {
+    if (A[i] === B[j]) { same(A[i]); i++; j++; }
+    else if (L[i + 1][j] >= L[i][j + 1]) del += A[i++];
+    else ins += B[j++];
+  }
+  while (i < n) del += A[i++];
+  while (j < m) ins += B[j++];
+  flush();
+  return out;
+}
+function diffNode(from, to) {
+  if (!from) return h('div', { class: 'chg-diff' }, h('ins', {}, to || ''));
+  if (!to) return h('div', { class: 'chg-diff' }, h('del', {}, from));
+  return h('div', { class: 'chg-diff' }, ...wordDiff(from, to).map(([t, x]) =>
+    t === '=' ? x : t === '-' ? h('del', {}, x) : h('ins', {}, x)));
+}
+
 function renderChanges() {
   const rb = $('#ed-revert');
   if (rb && S.sel) { const t = findTalent(S.sel)?.t, sp = findSpell(S.sel); rb.disabled = t ? !isEdited(t) : sp ? !spellEdited(sp) : true; }
@@ -1485,9 +1515,7 @@ function renderChanges() {
     h('div', { class: 'chg-body' },
       c.title ? h('div', { class: 'chg-title' }, c.title, c.sub ? h('span', { class: 'chg-sub', html: ' · ' + c.sub }) : null) : null,
       h('div', { class: 'chg-what', html: c.html }),
-      c.detail ? h('div', { class: 'chg-detail' },
-        h('div', { class: 'chg-from' }, c.detail.from || '—'),
-        h('div', { class: 'chg-to' }, c.detail.to || '—')) : null,
+      c.detail ? diffNode(c.detail.from, c.detail.to) : null,
     ),
     c.act ? h('button', {
       class: 'chg-act chg-act-' + c.act[0].toLowerCase(),
