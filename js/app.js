@@ -460,7 +460,7 @@ async function selectClass(id, { build = null, diff = null } = {}) {
     S.trees = []; S.base = []; S.spells = []; S.baseSpells = []; S.raw = null;
     renderAll();
     showNotice(`<h2>Couldn't load ${esc(meta.name)}</h2>
-      <p>No <code>data/${esc(id)}.json</code> in the repo, and loading it from talentsforever.com failed (${esc(error?.message || 'unknown error')}).</p>
+      <p>No <code>data/${esc(id)}.json</code> in the repo, and loading the class data online failed (${esc(error?.message || 'unknown error')}).</p>
       <p>Check your connection and reload, or use More → Import class JSON.</p>`);
     return;
   }
@@ -845,7 +845,7 @@ function showTalentTip(t, anchor) {
     if (canAdd(tree, t)) L.push('<div class="tt-hint">Click to learn</div>');
     if (r && canRemove(tree, t)) L.push('<div class="tt-hint" style="color:#aaa">Right-click to unlearn</div>');
   }
-  if (isEdited(t)) L.push(`<div class="tt-edited">${t.oid ? '● Changed from talentsforever' : '● New talent'}</div>`);
+  if (isEdited(t)) L.push(`<div class="tt-edited">${t.oid ? '● Changed from the original' : '● New talent'}</div>`);
   $('#tooltip').innerHTML = L.join('');
   placeTip(anchor);
 }
@@ -860,7 +860,7 @@ function showSpellTip(s, anchor) {
   if (s.desc) L.push(`<div class="tt-desc">${esc(s.desc)}</div>`);
   if (s.level) L.push(`<div class="tt-rank">Highest rank learned at level ${esc(s.level)}</div>`);
   if (s.talent) L.push('<div class="tt-rank">Comes from a talent</div>');
-  if (spellEdited(s)) L.push(`<div class="tt-edited">${s.oid ? '● Changed from talentsforever' : '● New ability'}</div>`);
+  if (spellEdited(s)) L.push(`<div class="tt-edited">${s.oid ? '● Changed from the original' : '● New ability'}</div>`);
   if (S.mode === 'build') L.push('<div class="tt-hint" style="color:#aaa">Click to edit</div>');
   $('#tooltip').innerHTML = L.join('');
   placeTip(anchor);
@@ -1137,7 +1137,7 @@ function renderTalentEditor(ed, { t, ti, tree }) {
     h('label', { class: 'field check' }, h('input', { type: 'checkbox', checked: t.passive !== false, onchange: e => edit(() => { t.passive = e.target.checked; }, { editor: false }) }), 'Passive (untick for an active ability)'),
     rankSection,
     b ? h('div', { class: 'ed-section' },
-      h('div', { class: 'ed-section-title' }, 'talentsforever original',
+      h('div', { class: 'ed-section-title' }, 'Original',
         isEdited(t) ? h('button', { class: 'small-btn', onclick: () => revertTalent(t.uid) }, 'Revert') : null),
       h('div', { class: 'orig', html:
         `<b>${esc(b.name)}</b> — ${esc(S.base[oidTree(t.oid)].name)}, row ${b.row} col ${b.col}, ${b.max} rank${b.max > 1 ? 's' : ''}${b.req ? `, requires ${esc(b.req)}` : ''}<br>` +
@@ -1352,7 +1352,7 @@ function renderSpellEditor(ed, s) {
     h('label', { class: 'field', style: { marginTop: '10px' } }, 'Description (highest rank)',
       h('textarea', { onfocus: onFocus, rows: 5, value: s.desc || '', oninput: e => liveSpellField(s, 'desc', e.target.value) })),
     b ? h('div', { class: 'ed-section' },
-      h('div', { class: 'ed-section-title' }, 'talentsforever original',
+      h('div', { class: 'ed-section-title' }, 'Original',
         spellEdited(s) ? h('button', { class: 'small-btn', onclick: () => revertSpell(s.uid) }, 'Revert') : null),
       h('div', { class: 'orig', html: `<b>${esc(b.name)}</b> ${esc(b.rank)}${b.level ? ` · level ${esc(b.level)}` : ''}${b.talent ? ' · from a talent' : ''}<br>` +
         (b.lines || []).map(esc).join('<br>') + (b.lines?.length ? '<br>' : '') + esc(b.desc) }),
@@ -1471,7 +1471,7 @@ function renderChanges() {
   const list = S.cls && (S.trees.length || S.spells.length) ? describeChanges() : [];
   $('#changesCount').textContent = list.length;
   const gen = S.raw?.generated ? ` (data from ${esc(S.raw.generated)})` : '';
-  $('#changesSource').innerHTML = S.cls ? `Compared with ${esc(S.source || 'talentsforever.com')}${gen}` : '';
+  $('#changesSource').innerHTML = S.cls ? `Compared with the original WoW Forever data${gen}` : '';
   const ul = $('#changesList');
   if (!list.length) {
     ul.replaceChildren(h('li', { class: 'changes-empty' }, 'No changes yet. Switch to Edit and change a talent or ability; every difference from the original WoW Forever data shows up here.'));
