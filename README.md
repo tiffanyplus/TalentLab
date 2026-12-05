@@ -1,6 +1,6 @@
-# Talent Lab
+# WoW Forever Talent Lab
 
-A talent theorycrafting site for **WoW Forever**. It works like a normal talent calculator, and it also lets you edit the trees: change a talent's text, move it to another slot, swap its icon, add or delete talents. Then you can share the result as a link.
+A talent calculator and theorycrafting site for **WoW Forever** (World of Warcraft: Forever). It works like a normal talent calculator, and it also lets you edit the trees: change a talent's text, move it to another slot, swap its icon, add or delete talents. Then you can share the result as a link.
 
 It's plain HTML/CSS/JS with no build step, so it runs on GitHub Pages as-is.
 

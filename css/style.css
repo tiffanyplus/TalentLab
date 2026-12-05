@@ -51,7 +51,7 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--g
 }
 .brand { display: flex; align-items: baseline; gap: 8px; }
 .brand-mark { color: var(--gold); }
-.brand-name { font-family: Georgia, "Times New Roman", serif; font-size: 22px; font-weight: bold; color: var(--gold); }
+.brand-name { margin: 0; font-family: Georgia, "Times New Roman", serif; font-size: 22px; font-weight: bold; color: var(--gold); }
 .brand-sub { color: var(--muted); font-size: 13px; }
 .class-bar { display: flex; gap: 6px; flex-wrap: wrap; }
 .class-btn {
@@ -437,3 +437,5 @@ body:not(.mode-edit) #btnRestoreAll { display: none !important; }
 
 .rk-text { margin-top: 8px; font-size: 12px; color: #b9b2a2; line-height: 1.4; }
 .link-hint { color: #c9b8e8; }
+
+.footer-about { max-width: 760px; margin: 0 auto 8px; line-height: 1.5; }

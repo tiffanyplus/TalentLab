@@ -1,4 +1,4 @@
-/* Talent Lab — talent theorycrafting for WoW Forever.
+/* WoW Forever Talent Lab — talent calculator and theorycrafting for WoW Forever.
  * Plain JS, no build step.
  * Data: talentsforever.com class export (data/<class>.json if present in the repo,
  * otherwise loaded live from talentsforever.com/export/<class>.json).
@@ -471,6 +471,7 @@ async function selectClass(id, { build = null, diff = null } = {}) {
   const meta = S.classes.find(c => c.id === id) || { id, name: id };
   S.cls = meta;
   store.set('lastClass', id);
+  document.title = meta.id === 'example' ? 'WoW Forever Talent Lab — Talent Calculator & Theorycrafting' : `${meta.name} Talents — WoW Forever Talent Lab`;
   renderClassBar();
   const { json, error, source } = await getClassJson(id);
   if (S.cls !== meta) return; // user clicked another class meanwhile
@@ -1746,7 +1747,7 @@ function exportJson() {
   if (out?.talents?.trees) out.talents.trees = trees; else out.trees = trees;
   out._talentlab_spells = S.spells.map(s => { const c = clone(s); delete c.uid; delete c.oid; return c; });
   out._talentlab_spell_tabs = S.spellTabs;
-  out._talentlab = { edited: new Date().toISOString(), note: 'Exported from Talent Lab with edits applied. _talentlab_spells holds the edited abilities (highest rank).' };
+  out._talentlab = { edited: new Date().toISOString(), note: 'Exported from WoW Forever Talent Lab with edits applied. _talentlab_spells holds the edited abilities (highest rank).' };
   const blob = new Blob([JSON.stringify(out, null, 1)], { type: 'application/json' });
   const a = h('a', { href: URL.createObjectURL(blob), download: `${S.cls.id}.json` });
   document.body.append(a); a.click(); a.remove();
