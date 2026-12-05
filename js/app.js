@@ -385,7 +385,6 @@ function saveEdits() {
 function saveBuild() {
   if (!S.cls) return;
   store.set('build:' + S.cls.id, encodeBuild());
-  store.set('level', S.level);
 }
 function snapshot() { return JSON.stringify(computeDiff()); }
 function pushUndo(snap = snapshot()) {
@@ -1507,7 +1506,6 @@ async function shareLink() {
   p.set('c', S.cls.id);
   const b = encodeBuild();
   if (b) p.set('b', b);
-  if (S.level !== 60) p.set('l', S.level);
   const d = computeDiff();
   if (Object.keys(d).length) p.set('e', await pack(d));
   const url = `${location.origin}${location.pathname}#${p}`;
@@ -1590,7 +1588,6 @@ function showSaves() {
       h('span', {}, sv.name, h('br'), h('small', {}, `${sv.cls} · ${new Date(sv.date).toLocaleString()} · ${Object.keys(sv.diff || {}).length ? 'with edits' : 'build only'}`)),
       h('button', { class: 'primary', onclick: async () => {
         $('#savesDialog').close();
-        S.level = sv.level || 60; $('#levelInput').value = S.level;
         await selectClass(sv.cls, { build: sv.build, diff: sv.diff || {} });
         toast('Loaded “' + sv.name + '”');
       } }, 'Load'),
@@ -1640,7 +1637,6 @@ async function loadShared(cls, build, packed, level) {
   const mine = store.get('edits:' + cls);
   if (mine && JSON.stringify(mine) !== JSON.stringify(diff) &&
       !confirm('Loading this build replaces your current edits for this class. Continue? (Save them first via More → Save theorycraft if you want to keep them.)')) return false;
-  if (level) { S.level = clamp(+level || 60, 10, 60); $('#levelInput').value = S.level; }
   await selectClass(cls, { build: build || '', diff });
   if (!Object.keys(diff).length) store.del('edits:' + cls);
   return true;
@@ -1816,10 +1812,6 @@ function setMode(m) {
 function wire() {
   $('#modeBuild').onclick = () => setMode('build');
   $('#modeEdit').onclick = () => setMode('edit');
-  $('#levelInput').onchange = e => {
-    S.level = clamp(parseInt(e.target.value, 10) || 60, 10, 60);
-    e.target.value = S.level; saveBuild(); renderTrees();
-  };
   $('#btnResetBuild').onclick = () => { S.ranks.clear(); saveBuild(); renderTrees(); };
   $('#btnUndo').onclick = undo;
   $('#btnRedo').onclick = redo;
@@ -1899,7 +1891,6 @@ async function bootFromHash() {
   } else if (p.has('b')) {
     if (store.get('edits:' + c) && confirm('This link is for the original talents. Ignore your local edits for this class while viewing it?')) diff = {};
   }
-  if (p.get('l')) { S.level = clamp(+p.get('l') || 60, 10, 60); $('#levelInput').value = S.level; }
   await selectClass(c, { build: p.get('b') || '', diff });
   history.replaceState(null, '', location.pathname + location.search);
   return true;
@@ -1907,8 +1898,6 @@ async function bootFromHash() {
 
 async function boot() {
   wire();
-  S.level = store.get('level', 60);
-  $('#levelInput').value = S.level;
   S.mode = store.get('mode', 'build');
   if (!(await loadClasses())) return;
   if (await bootFromHash()) return;
