@@ -1609,7 +1609,7 @@ function renderChanges() {
     ul.replaceChildren(h('li', { class: 'changes-empty' }, 'No changes yet. Switch to Edit and change a talent or ability; every difference from the original WoW Forever data shows up here.'));
     return;
   }
-  ul.replaceChildren(...list.map(c => h('li', {
+  const rowOf = c => h('li', {
     class: 'chg chg-' + c.kind + (c.uid && c.uid === S.sel ? ' active' : ''),
     onclick: c.uid ? () => { if (S.mode !== 'edit') setMode('edit'); select(c.uid); } : null,
     title: c.uid ? 'Click to edit' : '',
@@ -1625,7 +1625,20 @@ function renderChanges() {
       title: { Revert: 'Undo every change to this one', Restore: 'Put it back where it was', Delete: 'Remove this new one' }[c.act[0]],
       onclick: e => { e.stopPropagation(); c.act[1](); },
     }, { Revert: '↺ Revert', Restore: '⤺ Restore', Delete: '✕' }[c.act[0]]) : null,
-  )));
+  );
+  const groups = [
+    ['added', 'Added', list.filter(c => c.kind === 'new')],
+    ['removed', 'Removed', list.filter(c => c.kind === 'removed')],
+    ['changed', 'Changed', list.filter(c => c.kind !== 'new' && c.kind !== 'removed')],
+  ].filter(g => g[2].length);
+  const shut = new Set(store.get('chgShut', []));
+  ul.replaceChildren(...groups.flatMap(([key, label, items]) => [
+    h('li', { class: 'chg-group chg-group-' + key, onclick: () => {
+      shut.has(key) ? shut.delete(key) : shut.add(key);
+      store.set('chgShut', [...shut]); renderChanges();
+    } }, h('span', { class: 'ab-caret' }, shut.has(key) ? '▸' : '▾'), label, h('span', { class: 'chg-group-n' }, String(items.length))),
+    ...(shut.has(key) ? [] : items.map(rowOf)),
+  ]));
   const removed = list.filter(c => c.kind === 'removed').length;
   $('#btnRestoreAll').hidden = !removed;
   $('#btnRestoreAll').textContent = `⤺ Restore all removed (${removed})`;
@@ -1660,11 +1673,15 @@ function buildText() {
 function changesText() {
   const tmp = document.createElement('div');
   const txt = html => { tmp.innerHTML = html; return tmp.textContent; };
-  return describeChanges().map(c => {
+  const line = c => {
     let s = `- ${c.title ? c.title + (c.sub ? ` (${txt(c.sub)})` : '') + ': ' : ''}${txt(c.html)}`;
     if (c.detail) s += `\n    was: ${c.detail.from}\n    now: ${c.detail.to}`;
     return s;
-  }).join('\n');
+  };
+  const all = describeChanges();
+  return [['ADDED', all.filter(c => c.kind === 'new')], ['REMOVED', all.filter(c => c.kind === 'removed')],
+    ['CHANGED', all.filter(c => c.kind !== 'new' && c.kind !== 'removed')]]
+    .filter(g => g[1].length).map(([n, items]) => `${n}\n${items.map(line).join('\n')}`).join('\n\n');
 }
 
 function exportJson() {

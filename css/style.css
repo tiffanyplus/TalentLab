@@ -426,3 +426,11 @@ body:not(.mode-edit) #btnRestoreAll { display: none !important; }
 .rk-sum { flex: 1; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rk-del { color: var(--red); padding: 0 6px; }
 .rk-body { padding: 4px 10px 10px; border-top: 1px solid var(--line); }
+
+.chg-group { display: flex; align-items: center; gap: 6px; padding: 8px 4px 4px; margin-top: 4px; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; font-weight: bold; color: var(--muted); border-bottom: 1px solid var(--line); cursor: pointer; user-select: none; }
+.chg-group:first-child { margin-top: 0; }
+.chg-group:hover { color: var(--text); }
+.chg-group-added { color: var(--blue); }
+.chg-group-removed { color: var(--red); }
+.chg-group-changed { color: #e0c070; }
+.chg-group-n { font-weight: normal; background: #ffffff14; border-radius: 8px; padding: 0 7px; color: var(--text); }
