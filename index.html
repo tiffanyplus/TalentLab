@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Talent Lab — WoW Forever talent theorycrafting</title>
   <meta name="description" content="Edit WoW Forever talent trees and try theorycraft builds: change descriptions, move talents, swap icons, share a link.">
-  <link rel="stylesheet" href="css/style.css?v=15">
+  <link rel="stylesheet" href="css/style.css?v=16">
 </head>
 <body>
   <header class="topbar">
@@ -104,6 +104,7 @@
       <button value="cancel" aria-label="Close">✕</button>
     </form>
     <p id="pubSummary" class="pub-summary"></p>
+    <div id="pubMode" class="pub-mode" hidden></div>
     <label class="field">Title <input id="pubTitle" maxlength="80" placeholder="e.g. SL/SL Affliction PvP"></label>
     <div class="row-fields two">
       <label class="field">Your name <input id="pubAuthor" maxlength="40" placeholder="Anonymous"></label>
@@ -111,7 +112,7 @@
     </div>
     <label class="field check pub-points"><input id="pubPoints" type="checkbox"> <span id="pubPointsLabel">Also include my talent points</span></label>
     <label class="field">Notes (optional) <textarea id="pubNotes" maxlength="2000" rows="4" placeholder="How to play it, what the talent changes are for…"></textarea></label>
-    <p class="hint">Anyone can see published builds. Your talent and ability changes are always included. With points included, people can choose to load it with your points spent or just the changes.</p>
+    <p class="hint">One build holds the whole class: all three trees and the abilities. Anyone can see published builds. With points included, people can load it with your points or just the changes. You can update or delete your builds later from this browser.</p>
     <div class="pub-foot"><span id="pubError" class="pub-error"></span><button id="pubSubmit" class="primary">Publish</button></div>
   </dialog>
 
@@ -136,7 +137,7 @@
     Data: <a href="https://talentsforever.com/" target="_blank" rel="noopener">talentsforever.com</a> (CC BY 4.0) · Unofficial fan tool, not affiliated with Blizzard.
   </footer>
 
-  <script src="js/config.js?v=15"></script>
-  <script src="js/app.js?v=15"></script>
+  <script src="js/config.js?v=16"></script>
+  <script src="js/app.js?v=16"></script>
 </body>
 </html>

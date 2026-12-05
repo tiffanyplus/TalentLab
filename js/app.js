@@ -1651,6 +1651,15 @@ async function sb(path, { method = 'GET', body, prefer } = {}) {
   }
   return r.status === 204 ? null : r.json();
 }
+// Builds this browser published: [{ id, token, cls, title, tag, notes, date }]
+const myBuilds = () => store.get('mine', []);
+function rememberMine(entry) {
+  const all = myBuilds().filter(m => m.id !== entry.id);
+  all.unshift(entry);
+  store.set('mine', all);
+}
+const isMine = id => myBuilds().some(m => m.id === id) || store.get('published', []).includes(id);
+
 function notSetUp() {
   toast('Public builds are not set up yet — see README → Public builds', 4000);
 }
@@ -1682,17 +1691,42 @@ function openPublish() {
   pts.disabled = !totalSpent();
   $('#pubPointsLabel').textContent = totalSpent() ? `Also include my talent points (${split}, level ${totalSpent() + FIRST_TALENT_LEVEL - 1})` : 'Also include my talent points (none spent)';
   const drawSummary = () => {
-    $('#pubSummary').innerHTML = `<b>${esc(S.cls.name)}</b> · ` +
-      (nChanges ? `<span class="pub-edits">${nChanges} talent/ability change${nChanges > 1 ? 's' : ''}</span>` : 'no talent changes') +
+    $('#pubSummary').innerHTML = `<b>${esc(S.cls.name)}</b> · all trees and abilities · ` +
+      (nChanges ? `<span class="pub-edits">${nChanges} change${nChanges > 1 ? 's' : ''}</span>` : 'no talent changes') +
       (pts.checked ? ` · points ${esc(split)}` : ' · no points');
   };
   pts.onchange = drawSummary;
   drawSummary();
-  $('#pubTitle').value = '';
-  $('#pubAuthor').value = store.get('author', '');
-  $('#pubNotes').value = '';
+
+  // Update one of my builds for this class, or publish a new one
+  const mine = myBuilds().filter(m => m.cls === S.cls.id);
+  const modeBox = $('#pubMode');
+  let target = mine[0] || null; // default: update the latest one
+  const fill = m => {
+    $('#pubTitle').value = m?.title || '';
+    $('#pubNotes').value = m?.notes || '';
+    $('#pubTag').value = m?.tag || 'Other';
+    $('#pubSubmit').textContent = m ? 'Update build' : 'Publish new build';
+  };
   $('#pubTag').replaceChildren(...TAGS.map(t => h('option', { value: t }, t)));
+  if (mine.length) {
+    const sel = h('select', { onchange: e => { target = mine.find(m => m.id === e.target.value); fill(target); } },
+      ...mine.map(m => h('option', { value: m.id }, `${m.title} (${new Date(m.date).toLocaleDateString()})`)));
+    const rNew = h('input', { type: 'radio', name: 'pubmode', onchange: () => { target = null; sel.disabled = true; fill(null); } });
+    const rUpd = h('input', { type: 'radio', name: 'pubmode', checked: true, onchange: () => { target = mine.find(m => m.id === sel.value); sel.disabled = false; fill(target); } });
+    modeBox.replaceChildren(
+      h('label', { class: 'pub-opt' }, rUpd, h('span', {}, 'Update my published build (keeps its 👍 and link)'), sel),
+      h('label', { class: 'pub-opt' }, rNew, h('span', {}, 'Publish as a new build')),
+    );
+    modeBox.hidden = false;
+  } else {
+    modeBox.replaceChildren();
+    modeBox.hidden = true;
+  }
+  fill(target);
+  $('#pubAuthor').value = store.get('author', '');
   $('#pubError').textContent = '';
+
   const btn = $('#pubSubmit');
   btn.disabled = false;
   btn.onclick = async e => {
@@ -1703,28 +1737,47 @@ function openPublish() {
     if (!nChanges && !withPts) { $('#pubError').textContent = 'Nothing to publish yet: make some talent changes, or tick "include my talent points".'; return; }
     const author = $('#pubAuthor').value.trim().slice(0, 40) || 'Anonymous';
     store.set('author', author === 'Anonymous' ? '' : author);
+    const p = {
+      class: S.cls.id, title: title.slice(0, 80), author, tag: $('#pubTag').value,
+      notes: $('#pubNotes').value.trim().slice(0, 2000),
+      build: withPts ? encodeBuild() : '', split: withPts ? split : '', level: withPts ? S.level : 60,
+      edits: Object.keys(d).length ? await pack(d) : '', edit_count: nChanges,
+    };
     btn.disabled = true;
     try {
-      const rows = await sb('builds', {
-        method: 'POST', prefer: 'return=representation',
-        body: {
-          class: S.cls.id, title: title.slice(0, 80), author, tag: $('#pubTag').value,
-          notes: $('#pubNotes').value.trim().slice(0, 2000),
-          build: withPts ? encodeBuild() : '', split: withPts ? split : '', level: withPts ? S.level : 60,
-          edits: Object.keys(d).length ? await pack(d) : '', edit_count: nChanges,
-        },
-      });
-      const id = rows?.[0]?.id;
-      const mine = store.get('published', []); mine.push(id); store.set('published', mine);
+      let id, token;
+      if (target) {
+        if (!confirm(`Overwrite “${target.title}” with what you have now?`)) { btn.disabled = false; return; }
+        await sb('rpc/update_build', { method: 'POST', body: { b: target.id, token: target.token, p } });
+        id = target.id; token = target.token;
+      } else {
+        token = crypto.randomUUID();
+        id = await sb('rpc/publish_build', { method: 'POST', body: { p, token } });
+      }
+      rememberMine({ id, token, cls: S.cls.id, title: p.title, tag: p.tag, notes: p.notes, date: Date.now() });
       dlg.close();
-      await copy(`${location.origin}${location.pathname}#pub=${id}`, 'Published! Link copied');
+      await copy(`${location.origin}${location.pathname}#pub=${id}`, target ? 'Build updated! Link copied' : 'Published! Link copied');
     } catch (err) {
-      $('#pubError').textContent = 'Could not publish: ' + err.message;
+      $('#pubError').textContent = (target ? 'Could not update: ' : 'Could not publish: ') + err.message;
       btn.disabled = false;
     }
   };
   dlg.showModal();
   $('#pubTitle').focus();
+}
+
+async function deleteMine(id) {
+  const m = myBuilds().find(x => x.id === id);
+  if (!m) return;
+  if (!confirm(`Delete “${m.title}” from the public builds? This can't be undone.`)) return;
+  try {
+    const ok = await sb('rpc/delete_build', { method: 'POST', body: { b: id, token: m.token } });
+    if (!ok) throw new Error('not found');
+    store.set('mine', myBuilds().filter(x => x.id !== id));
+    browseState.rows = browseState.rows.filter(r => r.id !== id);
+    drawBrowse();
+    toast('Build deleted');
+  } catch (err) { toast('Could not delete: ' + err.message, 4000); }
 }
 
 const browseState = { cls: null, tag: '', sort: 'top', rows: [], done: false };
@@ -1756,7 +1809,7 @@ async function fetchBrowse(reset) {
   const list = $('#browseList');
   if (reset) list.replaceChildren(h('li', { class: 'browse-empty' }, 'Loading…'));
   const q = new URLSearchParams({
-    select: 'id,created_at,class,title,author,tag,notes,build,split,level,edit_count,votes',
+    select: 'id,created_at,updated_at,class,title,author,tag,notes,build,split,level,edit_count,votes',
     order: st.sort === 'top' ? 'votes.desc,created_at.desc' : 'created_at.desc',
     limit: '40', offset: String(st.rows.length),
   });
@@ -1774,7 +1827,6 @@ async function fetchBrowse(reset) {
 function drawBrowse() {
   const st = browseState;
   const voted = new Set(store.get('voted', []));
-  const mine = new Set(store.get('published', []));
   const list = $('#browseList');
   if (!st.rows.length) { list.replaceChildren(h('li', { class: 'browse-empty' }, 'No builds yet — publish the first one!')); return; }
   list.replaceChildren(...st.rows.map(r => {
@@ -1795,9 +1847,9 @@ function drawBrowse() {
     return h('li', { class: 'browse-row' },
       iconImg(meta.icon || 'classicon_' + r.class, { class: 'browse-cls', title: meta.name }),
       h('div', { class: 'browse-body' },
-        h('div', { class: 'browse-title' }, r.title, mine.has(r.id) ? h('span', { class: 'browse-mine' }, 'yours') : null),
+        h('div', { class: 'browse-title' }, r.title, isMine(r.id) ? h('span', { class: 'browse-mine' }, 'yours') : null),
         h('div', { class: 'browse-meta' },
-          `${meta.name} · ${r.tag} · by ${r.author} · ${new Date(r.created_at).toLocaleDateString()}`,
+          `${meta.name} · ${r.tag} · by ${r.author} · ${r.updated_at ? 'updated ' + new Date(r.updated_at).toLocaleDateString() : new Date(r.created_at).toLocaleDateString()}`,
           r.edit_count ? h('span', { class: 'browse-edits', title: 'This build changes talents or abilities' }, ` · ✎ ${r.edit_count} change${r.edit_count > 1 ? 's' : ''}`) : null,
           r.build ? h('span', { class: 'browse-pts', title: 'Talent points included' }, ` · ● ${r.split}`) : null),
         r.notes ? h('div', { class: 'browse-notes' }, r.notes) : null,
@@ -1809,6 +1861,7 @@ function drawBrowse() {
              h('button', { title: 'Load only the talent/ability changes, no points spent', onclick: () => loadPublished(r.id, false) }, 'Changes only')]
           : [h('button', { class: 'primary', onclick: () => loadPublished(r.id, false) }, 'Load')]),
         h('button', { title: 'Copy link', onclick: () => copy(`${location.origin}${location.pathname}#pub=${r.id}`, 'Link copied') }, '🔗'),
+        myBuilds().some(m => m.id === r.id) ? h('button', { class: 'danger', title: 'Delete your build', onclick: () => deleteMine(r.id) }, '🗑') : null,
       ),
     );
   }), ...(st.done ? [] : [h('li', { class: 'browse-more' }, h('button', { onclick: () => fetchBrowse(false) }, 'Load more'))]));

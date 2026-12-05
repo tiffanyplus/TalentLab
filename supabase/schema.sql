@@ -1,5 +1,6 @@
 -- Talent Lab: public builds with thumbs-up votes.
--- Run this once in your Supabase project: SQL Editor -> New query -> paste -> Run.
+-- Run this in your Supabase project: SQL Editor -> New query -> paste -> Run.
+-- Safe to run again after updates: it only adds what is missing.
 
 create extension if not exists pgcrypto;
 
@@ -31,12 +32,74 @@ create table if not exists public.build_votes (
 alter table public.builds enable row level security;
 alter table public.build_votes enable row level security;
 
--- Anyone can read and publish builds. Nobody can edit or delete them from the site
--- (you can still delete spam in the Supabase Table Editor).
+-- Anyone can read builds. Publishing, updating and deleting go through the functions below,
+-- which check a secret owner token that only the publisher's browser has.
 drop policy if exists "read builds" on public.builds;
 create policy "read builds" on public.builds for select using (true);
 drop policy if exists "publish builds" on public.builds;
-create policy "publish builds" on public.builds for insert with check (votes = 0);
+
+alter table public.builds add column if not exists updated_at timestamptz;
+
+create table if not exists public.build_owners (
+  build_id   uuid primary key references public.builds (id) on delete cascade,
+  token_hash text not null
+);
+alter table public.build_owners enable row level security;  -- no policies: unreadable from the site
+
+create or replace function public.publish_build(p jsonb, token uuid)
+returns uuid
+language plpgsql security definer
+set search_path = public, extensions
+as $$
+declare new_id uuid;
+begin
+  insert into builds (class, title, author, tag, notes, build, split, level, edits, edit_count)
+  values (p->>'class', p->>'title', coalesce(nullif(p->>'author', ''), 'Anonymous'), coalesce(p->>'tag', 'Other'),
+          coalesce(p->>'notes', ''), coalesce(p->>'build', ''), coalesce(p->>'split', ''),
+          coalesce((p->>'level')::int, 60), coalesce(p->>'edits', ''), coalesce((p->>'edit_count')::int, 0))
+  returning id into new_id;
+  insert into build_owners (build_id, token_hash) values (new_id, encode(digest(token::text, 'sha256'), 'hex'));
+  return new_id;
+end;
+$$;
+
+create or replace function public.update_build(b uuid, token uuid, p jsonb)
+returns boolean
+language plpgsql security definer
+set search_path = public, extensions
+as $$
+begin
+  if not exists (select 1 from build_owners where build_id = b and token_hash = encode(digest(token::text, 'sha256'), 'hex')) then
+    raise exception 'You can only update builds you published from this browser';
+  end if;
+  update builds set
+    title = p->>'title', author = coalesce(nullif(p->>'author', ''), 'Anonymous'), tag = coalesce(p->>'tag', 'Other'),
+    notes = coalesce(p->>'notes', ''), build = coalesce(p->>'build', ''), split = coalesce(p->>'split', ''),
+    level = coalesce((p->>'level')::int, 60), edits = coalesce(p->>'edits', ''), edit_count = coalesce((p->>'edit_count')::int, 0),
+    updated_at = now()
+  where id = b;
+  return true;
+end;
+$$;
+
+create or replace function public.delete_build(b uuid, token uuid)
+returns boolean
+language plpgsql security definer
+set search_path = public, extensions
+as $$
+begin
+  delete from builds where id = b
+    and exists (select 1 from build_owners where build_id = b and token_hash = encode(digest(token::text, 'sha256'), 'hex'));
+  return found;
+end;
+$$;
+
+revoke all on function public.publish_build(jsonb, uuid) from public;
+revoke all on function public.update_build(uuid, uuid, jsonb) from public;
+revoke all on function public.delete_build(uuid, uuid) from public;
+grant execute on function public.publish_build(jsonb, uuid) to anon, authenticated;
+grant execute on function public.update_build(uuid, uuid, jsonb) to anon, authenticated;
+grant execute on function public.delete_build(uuid, uuid) to anon, authenticated;
 
 -- No policies on build_votes: votes only go through this function.
 create or replace function public.vote(b uuid, v uuid, up boolean)

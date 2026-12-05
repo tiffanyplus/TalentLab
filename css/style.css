@@ -410,3 +410,8 @@ body:not(.mode-edit) #btnRestoreAll { display: none !important; }
 .chg-diff { margin-top: 5px; font-size: 12px; line-height: 1.5; color: #9a9384; white-space: pre-wrap; }
 .chg-diff del { color: #e07a7a; background: #e5534b22; text-decoration: line-through; text-decoration-color: #e07a7a99; border-radius: 3px; padding: 0 1px; }
 .chg-diff ins { color: #7fe39a; background: #3ddc6b26; text-decoration: none; border-radius: 3px; padding: 0 1px; font-weight: 600; }
+
+.pub-mode { display: flex; flex-direction: column; gap: 8px; background: #0005; border: 1px solid var(--line); border-radius: 8px; padding: 10px; margin-bottom: 12px; }
+.pub-opt { display: flex; align-items: center; gap: 8px; font-size: 13px; flex-wrap: wrap; }
+.pub-opt input { width: auto; }
+.pub-opt select { flex: 1; min-width: 180px; }
