@@ -1697,14 +1697,24 @@ function renderChanges() {
 
 // ---------------------------------------------------------------- share / export
 async function shareLink() {
+  const b = encodeBuild();
+  const d = computeDiff();
+  const hasEdits = Object.keys(d).length > 0;
+  const edits = hasEdits ? await pack(d) : '';
+  const base = `${location.origin}${location.pathname}`;
+  // Short link: store build + edits in the database, the link only carries a short id
+  if (pubReady()) {
+    try {
+      const id = await sb('rpc/create_share', { method: 'POST', body: { c: S.cls.id, b, e: edits } });
+      if (id) return copy(`${base}#s=${id}`, hasEdits ? 'Short link copied — includes your edits' : 'Short link copied');
+    } catch (err) { console.warn('short link failed, using a long link', err); }
+  }
+  // Fallback: everything in the link itself
   const p = new URLSearchParams();
   p.set('c', S.cls.id);
-  const b = encodeBuild();
   if (b) p.set('b', b);
-  const d = computeDiff();
-  if (Object.keys(d).length) p.set('e', await pack(d));
-  const url = `${location.origin}${location.pathname}#${p}`;
-  await copy(url, Object.keys(d).length ? 'Link copied — includes your edits' : 'Link copied');
+  if (edits) p.set('e', edits);
+  await copy(`${base}#${p}`, hasEdits ? 'Link copied — includes your edits' : 'Link copied');
 }
 async function copy(text, msg = 'Copied') {
   try { await navigator.clipboard.writeText(text); toast(msg); }
@@ -2126,6 +2136,16 @@ function wire() {
 
 async function bootFromHash() {
   const p = new URLSearchParams(location.hash.slice(1));
+  if (p.get('s')) {
+    try {
+      const rows = await sb('shares?select=class,build,edits&id=eq.' + encodeURIComponent(p.get('s')));
+      const r = rows?.[0];
+      if (r) await loadShared(r.class, r.build, r.edits, null);
+      else toast('That link has expired or is wrong', 4000);
+    } catch (err) { toast('Could not open the link: ' + err.message, 4000); }
+    history.replaceState(null, '', location.pathname + location.search);
+    return !!S.cls;
+  }
   if (p.get('pub')) {
     await loadPublished(p.get('pub'));
     history.replaceState(null, '', location.pathname + location.search);

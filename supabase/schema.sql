@@ -125,5 +125,34 @@ $$;
 revoke all on function public.vote(uuid, uuid, boolean) from public;
 grant execute on function public.vote(uuid, uuid, boolean) to anon, authenticated;
 
+-- Short share links (Copy link): the build + edits are stored here and the link only carries the id.
+-- The id is a hash of the content, so sharing the same thing twice reuses the same row.
+create table if not exists public.shares (
+  id          text primary key check (char_length(id) between 6 and 16),
+  created_at  timestamptz not null default now(),
+  class       text not null check (char_length(class) between 1 and 20),
+  build       text not null default '' check (char_length(build) <= 200),
+  edits       text not null default '' check (char_length(edits) <= 40000)
+);
+alter table public.shares enable row level security;
+drop policy if exists "read shares" on public.shares;
+create policy "read shares" on public.shares for select using (true);
+
+create or replace function public.create_share(c text, b text, e text)
+returns text
+language plpgsql security definer
+set search_path = public, extensions
+as $$
+declare sid text;
+begin
+  sid := translate(substr(encode(digest(c || '|' || coalesce(b, '') || '|' || coalesce(e, ''), 'sha256'), 'base64'), 1, 10), '+/', '-_');
+  insert into shares (id, class, build, edits) values (sid, c, coalesce(b, ''), coalesce(e, ''))
+  on conflict (id) do nothing;
+  return sid;
+end;
+$$;
+revoke all on function public.create_share(text, text, text) from public;
+grant execute on function public.create_share(text, text, text) to anon, authenticated;
+
 -- Make the API see the new functions right away
 notify pgrst, 'reload schema';
