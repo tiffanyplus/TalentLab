@@ -1639,14 +1639,17 @@ function describeChanges() {
 }
 
 // Word-level diff: returns [[type, text]] with type '=', '-' or '+', changes grouped per hunk.
-const NUM_RE = /^(\d+(?:\.\d+)?)(%?)$/;
+// Numbers (and per-rank groups like 1/2/3%) are equal when every value is numerically equal: 1.0 == 1
+const NUM_RE = /^(\d+(?:\.\d+)?(?:\/\d+(?:\.\d+)?)*)(%?)$/;
 function eqTok(x, y) {
   if (x === y) return true;
   const a = NUM_RE.exec(x), b = NUM_RE.exec(y);
-  return !!(a && b && a[2] === b[2] && +a[1] === +b[1]);
+  if (!a || !b || a[2] !== b[2]) return false;
+  const p = a[1].split('/'), q = b[1].split('/');
+  return p.length === q.length && p.every((v, i) => +v === +q[i]);
 }
 function wordDiff(a, b) {
-  const tok = x => String(x ?? '').match(/\s+|\d+(?:\.\d+)?%?|[A-Za-z\u00C0-\u024F'’-]+|[^\s]/g) || [];
+  const tok = x => String(x ?? '').match(/\s+|\d+(?:\.\d+)?(?:\/\d+(?:\.\d+)?)+%?|\d+(?:\.\d+)?%?|[A-Za-z\u00C0-\u024F'’-]+|[^\s]/g) || [];
   const A = tok(a), B = tok(b);
   const n = A.length, m = B.length;
   const L = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
