@@ -992,6 +992,9 @@ function revertTalent(uid) {
   edit(() => {
     for (const k of T_FIELDS) f.t[k] = clone(b[k]);
     if (f.ti !== bti) moveBetweenTrees(f.t, f.ti, bti);
+    // the text is shared with a same-named ability: put its rank texts back too
+    const sp = linkedSpell(f.t), bsp = sp?.oid && S.baseSpellIdx.get(sp.oid);
+    if (bsp) sp.ranks = sp.ranks.map((r, i) => ({ ...r, desc: bsp.ranks[i]?.desc ?? r.desc }));
     const occ = talentAt(S.trees[bti], f.t.row, f.t.col, uid);
     if (occ) { const spot = freeSlot(S.trees[bti]); if (spot) { occ.row = spot.r; occ.col = spot.c; } }
   });
@@ -1583,6 +1586,7 @@ function describeChanges() {
   for (const [ti, v] of Object.entries(d.trees || {})) {
     out.push({ kind: 'tree', act: ['Revert', () => revertTree(+ti)], html: `Tree <b>${tn(ti)}</b>${v.name !== S.base[ti].name ? ` renamed to <b>${esc(v.name)}</b>` : ''}${v.icon !== S.base[ti].icon ? ' · new icon' : ''}` });
   }
+  const sharedText = new Set(); // abilities whose text change is already shown on their talent
   for (const [oid, ch] of Object.entries(d.t || {})) {
     const b = S.baseIdx.get(oid);
     const cur = findTalent(oid)?.t;
@@ -1593,9 +1597,17 @@ function describeChanges() {
     if ('icon' in ch) bits.push('new icon');
     if ('req' in ch) bits.push(ch.req ? `now requires ${esc(ch.req)}` : 'requirement removed');
     if ('passive' in ch) bits.push(ch.passive ? 'now passive' : 'now active');
-    if ('desc' in ch) bits.push('text changed');
-    out.push({ kind: 'talent', uid: oid, act: ['Revert', () => revertTalent(oid)], icon: cur?.icon, title: b.name, sub: tn(oidTree(oid)), html: bits.join(' · '),
-      detail: 'desc' in ch ? textDetail(b.desc, cur?.desc || ch.desc || []) : null });
+    let detail = 'desc' in ch ? textDetail(b.desc, cur?.desc || ch.desc || []) : null;
+    let sub = tn(oidTree(oid));
+    // Talent that shares its text with a same-named ability: show the ability's ranks here, once
+    const sp = cur && linkedSpell(cur);
+    const bsp = sp?.oid && S.baseSpellIdx.get(sp.oid);
+    if ('desc' in ch && bsp && sp.ranks.length >= cur.max && sp.ranks.length > 1) {
+      const td = textDetail(bsp.ranks.map(r => r.desc), sp.ranks.map(r => r.desc));
+      if (td) { detail = td; sharedText.add(sp.oid); sub += ' · talent + ability'; }
+    }
+    if ('desc' in ch) bits.push(sharedText.has(sp?.oid) && detail?.combined ? `text changed (all ${detail.combined} ranks)` : 'text changed');
+    out.push({ kind: 'talent', uid: oid, act: ['Revert', () => revertTalent(oid)], icon: cur?.icon, title: b.name, sub, html: bits.join(' · '), detail });
   }
   for (const a of d.add || []) out.push({ kind: 'new', uid: a.uid, act: ['Delete', () => deleteTalent(a.uid)], icon: a.icon, title: a.name, sub: esc(S.trees[a.tree]?.name), html: `new talent · R${a.row}C${a.col} · ${a.max} rank${a.max > 1 ? 's' : ''}` });
   for (const oid of d.del || []) out.push({ kind: 'removed', act: ['Restore', () => restoreTalent(oid)], icon: S.baseIdx.get(oid).icon, title: S.baseIdx.get(oid).name, sub: tn(oidTree(oid)), html: 'talent removed' });
@@ -1618,7 +1630,7 @@ function describeChanges() {
         const what = [];
         if (!same(A[i].level, B[i].level)) what.push(`level ${A[i].level ?? '–'} → ${B[i].level ?? '–'}`);
         if (!same(A[i].lines, B[i].lines)) what.push('cost/cast');
-        if (!same(A[i].desc, B[i].desc)) what.push('text');
+        if (!same(A[i].desc, B[i].desc) && !sharedText.has(oid)) what.push('text');
         if (!same(A[i].rank, B[i].rank)) what.push('label');
         per.push({ i, label: B[i].rank || 'rank ' + (i + 1), what });
       }
@@ -1629,8 +1641,9 @@ function describeChanges() {
         const lv = changed.filter(x => x.what.some(w => w.startsWith('level')));
         if (lv.length) bits.push(`levels ${esc(A.map(r => r.level ?? '–').join('/'))} → ${esc(B.map(r => r.level ?? '–').join('/'))}`);
       } else if (changed.length) bits.push(changed.map(x => `${esc(x.label)}: ${x.what.join(', ')}`).join(' · '));
-      detail = textDetail(A.map(r => r.desc), B.map(r => r.desc));
+      detail = sharedText.has(oid) ? null : textDetail(A.map(r => r.desc), B.map(r => r.desc));
     }
+    if (!bits.length && sharedText.has(oid)) continue; // only the shared text changed: the talent entry covers it
     out.push({ kind: 'ability', uid: cur?.uid, act: ['Revert', () => revertSpell(cur?.uid)], icon: cur?.icon, title: b.name, sub: 'ability', html: bits.join(' · ') || 'changed', detail });
   }
   for (const a of d.spadd || []) out.push({ kind: 'new', uid: a.uid, act: ['Delete', () => deleteSpell(a.uid)], icon: a.icon, title: a.name, sub: 'ability', html: 'new ability' });
