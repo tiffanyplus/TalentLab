@@ -439,3 +439,6 @@ body:not(.mode-edit) #btnRestoreAll { display: none !important; }
 .link-hint { color: #c9b8e8; }
 
 .footer-about { max-width: 760px; margin: 0 auto 8px; line-height: 1.5; }
+
+.chg-rank-n { display: block; margin-top: 5px; font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--gold-dim); }
+.chg-ranks .chg-diff { margin-top: 1px; }

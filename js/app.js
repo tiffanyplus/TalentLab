@@ -1558,6 +1558,24 @@ function pickIcon(current, onPick) {
 }
 
 // ---------------------------------------------------------------- changes panel
+// One line per text with each varying number shown as its rank values (85/110/135/160),
+// so a change to every rank fits in one diff. Falls back to one diff per changed rank.
+function combinedText(descs) {
+  if (descs.length < 2) return descs[0] ?? '';
+  const p = parseRanks(descs);
+  if (!p.ok) return null;
+  return p.tpl.replace(/\{([a-z])\}/g, (m, L) => p.vals[L].map(v => fmtTok(v, p.dec[L] || 0)).join('/'));
+}
+function textDetail(from, to) {
+  if (same(from, to)) return null;
+  if (from.length < 2 && to.length < 2) return { from: from[0] ?? '', to: to[0] ?? '' };
+  const a = combinedText(from), b = combinedText(to);
+  if (a != null && b != null) return { from: a, to: b, combined: Math.max(from.length, to.length) };
+  const ranks = [];
+  for (let i = 0; i < Math.max(from.length, to.length); i++) if (!same(from[i], to[i])) ranks.push({ i, from: from[i] ?? '', to: to[i] ?? '' });
+  return { ranks };
+}
+
 function describeChanges() {
   const out = [];
   const d = computeDiff();
@@ -1577,7 +1595,7 @@ function describeChanges() {
     if ('passive' in ch) bits.push(ch.passive ? 'now passive' : 'now active');
     if ('desc' in ch) bits.push('text changed');
     out.push({ kind: 'talent', uid: oid, act: ['Revert', () => revertTalent(oid)], icon: cur?.icon, title: b.name, sub: tn(oidTree(oid)), html: bits.join(' · '),
-      detail: 'desc' in ch ? { from: b.desc[b.desc.length - 1], to: ch.desc?.[ch.desc.length - 1] } : null });
+      detail: 'desc' in ch ? textDetail(b.desc, cur?.desc || ch.desc || []) : null });
   }
   for (const a of d.add || []) out.push({ kind: 'new', uid: a.uid, act: ['Delete', () => deleteTalent(a.uid)], icon: a.icon, title: a.name, sub: esc(S.trees[a.tree]?.name), html: `new talent · R${a.row}C${a.col} · ${a.max} rank${a.max > 1 ? 's' : ''}` });
   for (const oid of d.del || []) out.push({ kind: 'removed', act: ['Restore', () => restoreTalent(oid)], icon: S.baseIdx.get(oid).icon, title: S.baseIdx.get(oid).name, sub: tn(oidTree(oid)), html: 'talent removed' });
@@ -1595,15 +1613,23 @@ function describeChanges() {
       const A = b.ranks, B = cur.ranks;
       if (A.length !== B.length) bits.push(`ranks ${A.length} → ${B.length}`);
       const per = [];
-      for (let i = 0; i < Math.min(A.length, B.length); i++) {
+      const n = Math.min(A.length, B.length);
+      for (let i = 0; i < n; i++) {
         const what = [];
         if (!same(A[i].level, B[i].level)) what.push(`level ${A[i].level ?? '–'} → ${B[i].level ?? '–'}`);
         if (!same(A[i].lines, B[i].lines)) what.push('cost/cast');
-        if (!same(A[i].desc, B[i].desc)) { what.push('text'); if (!detail) detail = { from: A[i].desc, to: B[i].desc }; }
+        if (!same(A[i].desc, B[i].desc)) what.push('text');
         if (!same(A[i].rank, B[i].rank)) what.push('label');
-        if (what.length) per.push(`${esc(B[i].rank || 'rank ' + (i + 1))}: ${what.join(', ')}`);
+        per.push({ i, label: B[i].rank || 'rank ' + (i + 1), what });
       }
-      if (per.length) bits.push(per.join(' · '));
+      const changed = per.filter(x => x.what.length);
+      const kinds = w => w.map(x => x.startsWith('level') ? 'level' : x).join(', ');
+      if (changed.length && changed.length === n && n > 1 && changed.every(x => kinds(x.what) === kinds(changed[0].what))) {
+        bits.push(`all ${n} ranks: ${kinds(changed[0].what)}`);   // same kind of change on every rank
+        const lv = changed.filter(x => x.what.some(w => w.startsWith('level')));
+        if (lv.length) bits.push(`levels ${esc(A.map(r => r.level ?? '–').join('/'))} → ${esc(B.map(r => r.level ?? '–').join('/'))}`);
+      } else if (changed.length) bits.push(changed.map(x => `${esc(x.label)}: ${x.what.join(', ')}`).join(' · '));
+      detail = textDetail(A.map(r => r.desc), B.map(r => r.desc));
     }
     out.push({ kind: 'ability', uid: cur?.uid, act: ['Revert', () => revertSpell(cur?.uid)], icon: cur?.icon, title: b.name, sub: 'ability', html: bits.join(' · ') || 'changed', detail });
   }
@@ -1669,7 +1695,9 @@ function renderChanges() {
     h('div', { class: 'chg-body' },
       c.title ? h('div', { class: 'chg-title' }, c.title, c.sub ? h('span', { class: 'chg-sub', html: ' · ' + c.sub }) : null) : null,
       h('div', { class: 'chg-what', html: c.html }),
-      c.detail ? diffNode(c.detail.from, c.detail.to) : null,
+      c.detail ? (c.detail.ranks
+        ? h('div', { class: 'chg-ranks' }, ...c.detail.ranks.map(r => h('div', { class: 'chg-rank' }, h('span', { class: 'chg-rank-n' }, `Rank ${r.i + 1}`), diffNode(r.from, r.to))))
+        : h('div', {}, c.detail.combined ? h('div', { class: 'chg-rank-n' }, `All ${c.detail.combined} ranks (values per rank)`) : null, diffNode(c.detail.from, c.detail.to))) : null,
     ),
     c.act ? h('button', {
       class: 'chg-act chg-act-' + c.act[0].toLowerCase(),
@@ -1736,7 +1764,8 @@ function changesText() {
   const txt = html => { tmp.innerHTML = html; return tmp.textContent; };
   const line = c => {
     let s = `- ${c.title ? c.title + (c.sub ? ` (${txt(c.sub)})` : '') + ': ' : ''}${txt(c.html)}`;
-    if (c.detail) s += `\n    was: ${c.detail.from}\n    now: ${c.detail.to}`;
+    if (c.detail?.ranks) for (const r of c.detail.ranks) s += `\n    rank ${r.i + 1} was: ${r.from}\n    rank ${r.i + 1} now: ${r.to}`;
+    else if (c.detail) s += `\n    was: ${c.detail.from}\n    now: ${c.detail.to}`;
     return s;
   };
   const all = describeChanges();
