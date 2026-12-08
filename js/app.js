@@ -398,11 +398,13 @@ function decodeBuild(str) {
 // ---------------------------------------------------------------- persistence + undo
 function saveEdits() {
   if (!S.cls) return;
+  scheduleLiveSync();
   const d = computeDiff();
   if (Object.keys(d).length) store.set('edits:' + S.cls.id, d); else store.del('edits:' + S.cls.id);
 }
 function saveBuild() {
   if (!S.cls) return;
+  scheduleLiveSync();
   store.set('build:' + S.cls.id, encodeBuild());
 }
 function snapshot() { return JSON.stringify(computeDiff()); }
@@ -467,7 +469,11 @@ async function getClassJson(id) {
   return res;
 }
 
-async function selectClass(id, { build = null, diff = null } = {}) {
+async function selectClass(id, opts = {}) {
+  suppressLive = true;
+  try { await selectClassInner(id, opts); } finally { suppressLive = false; }
+}
+async function selectClassInner(id, { build = null, diff = null } = {}) {
   const meta = S.classes.find(c => c.id === id) || { id, name: id };
   S.cls = meta;
   store.set('lastClass', id);
@@ -1787,26 +1793,81 @@ function renderChanges() {
 }
 
 // ---------------------------------------------------------------- share / export
-async function shareLink() {
-  const b = encodeBuild();
+// Copy link = this class's live link: created once, then kept up to date with every change.
+async function currentShare() {
   const d = computeDiff();
-  const hasEdits = Object.keys(d).length > 0;
-  const edits = hasEdits ? await pack(d) : '';
-  const base = `${location.origin}${location.pathname}`;
-  // Short link: store build + edits in the database, the link only carries a short id
+  return { b: encodeBuild(), e: Object.keys(d).length ? await pack(d) : '', hasEdits: Object.keys(d).length > 0 };
+}
+const shareBase = () => `${location.origin}${location.pathname}`;
+async function pushLive(live, cur) {
+  return sb('rpc/update_share', { method: 'POST', body: { sid: live.id, token: live.token, b: cur.b, e: cur.e } });
+}
+async function shareLink() {
+  const cur = await currentShare();
+  if (pubReady()) {
+    const key = 'live:' + S.cls.id;
+    try {
+      let live = store.get(key);
+      if (live && !(await pushLive(live, cur))) live = null;  // gone or not ours any more: make a new one
+      if (!live) {
+        const token = crypto.randomUUID();
+        const id = await sb('rpc/create_live_share', { method: 'POST', body: { c: S.cls.id, b: cur.b, e: cur.e, token } });
+        live = { id, token };
+        store.set(key, live);
+      }
+      liveDirty = false;
+      return copy(`${shareBase()}#s=${live.id}`, 'Link copied — it always shows your latest version of this class');
+    } catch (err) {
+      console.warn('live link failed, trying a snapshot link', err);
+      return snapshotLink();
+    }
+  }
+  return snapshotLink();
+}
+// A link to exactly what you have now; it never changes afterwards.
+async function snapshotLink() {
+  const cur = await currentShare();
   if (pubReady()) {
     try {
-      const id = await sb('rpc/create_share', { method: 'POST', body: { c: S.cls.id, b, e: edits } });
-      if (id) return copy(`${base}#s=${id}`, hasEdits ? 'Short link copied — includes your edits' : 'Short link copied');
+      const id = await sb('rpc/create_share', { method: 'POST', body: { c: S.cls.id, b: cur.b, e: cur.e } });
+      if (id) return copy(`${shareBase()}#s=${id}`, 'Snapshot link copied — it keeps this exact version');
     } catch (err) { console.warn('short link failed, using a long link', err); }
   }
-  // Fallback: everything in the link itself
   const p = new URLSearchParams();
   p.set('c', S.cls.id);
-  if (b) p.set('b', b);
-  if (edits) p.set('e', edits);
-  await copy(`${base}#${p}`, hasEdits ? 'Link copied — includes your edits' : 'Link copied');
+  if (cur.b) p.set('b', cur.b);
+  if (cur.e) p.set('e', cur.e);
+  await copy(`${shareBase()}#${p}`, cur.hasEdits ? 'Link copied — includes your edits' : 'Link copied');
 }
+// Keep the live link in sync: a few seconds after the last change, if this class has one.
+let liveTimer = null, liveDirty = false, suppressLive = false;
+function scheduleLiveSync() {
+  if (suppressLive || !S.cls || !pubReady() || !store.get('live:' + S.cls.id)) return;
+  liveDirty = true;
+  clearTimeout(liveTimer);
+  const cls = S.cls.id;
+  liveTimer = setTimeout(async () => {
+    if (!S.cls || S.cls.id !== cls) return;
+    const live = store.get('live:' + cls);
+    if (!live) return;
+    try { await pushLive(live, await currentShare()); liveDirty = false; }
+    catch (err) { console.warn('live link sync failed', err); }
+  }, 2500);
+}
+// leaving the page or tab: send a pending change right away
+document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState !== 'hidden' || !liveDirty || !S.cls) return;
+  const live = store.get('live:' + S.cls.id);
+  if (!live) return;
+  clearTimeout(liveTimer);
+  const cur = await currentShare();
+  fetch(CFG.supabaseUrl.replace(/\/$/, '') + '/rest/v1/rpc/update_share', {
+    method: 'POST', keepalive: true,
+    headers: { apikey: CFG.supabaseKey, Authorization: 'Bearer ' + CFG.supabaseKey, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sid: live.id, token: live.token, b: cur.b, e: cur.e }),
+  }).then(() => { liveDirty = false; }).catch(() => {});
+});
+
 async function copy(text, msg = 'Copied') {
   try { await navigator.clipboard.writeText(text); toast(msg); }
   catch { prompt('Copy this:', text); }
@@ -2192,6 +2253,7 @@ function wire() {
     ({
       save: saveTheorycraft,
       saves: showSaves,
+      snapshot: snapshotLink,
       copyText: () => copy(buildText(), 'Build copied as text'),
       export: exportJson,
       resetEdits: () => {

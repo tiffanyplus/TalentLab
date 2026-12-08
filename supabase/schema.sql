@@ -154,5 +154,49 @@ $$;
 revoke all on function public.create_share(text, text, text) from public;
 grant execute on function public.create_share(text, text, text) to anon, authenticated;
 
+-- Live share links: one link per class per browser that always shows the latest version.
+-- Only the browser holding the secret token can update it.
+create table if not exists public.share_owners (
+  share_id   text primary key references public.shares (id) on delete cascade,
+  token_hash text not null
+);
+alter table public.share_owners enable row level security;  -- no policies: unreadable from the site
+alter table public.shares add column if not exists updated_at timestamptz;
+
+create or replace function public.create_live_share(c text, b text, e text, token uuid)
+returns text
+language plpgsql security definer
+set search_path = public, extensions
+as $$
+declare sid text;
+begin
+  loop
+    sid := translate(substr(encode(gen_random_bytes(9), 'base64'), 1, 10), '+/', '-_');
+    exit when not exists (select 1 from shares where id = sid);
+  end loop;
+  insert into shares (id, class, build, edits) values (sid, c, coalesce(b, ''), coalesce(e, ''));
+  insert into share_owners (share_id, token_hash) values (sid, encode(digest(token::text, 'sha256'), 'hex'));
+  return sid;
+end;
+$$;
+
+create or replace function public.update_share(sid text, token uuid, b text, e text)
+returns boolean
+language plpgsql security definer
+set search_path = public, extensions
+as $$
+begin
+  update shares set build = coalesce(b, ''), edits = coalesce(e, ''), updated_at = now()
+   where id = sid
+     and exists (select 1 from share_owners where share_id = sid and token_hash = encode(digest(token::text, 'sha256'), 'hex'));
+  return found;
+end;
+$$;
+
+revoke all on function public.create_live_share(text, text, text, uuid) from public;
+revoke all on function public.update_share(text, uuid, text, text) from public;
+grant execute on function public.create_live_share(text, text, text, uuid) to anon, authenticated;
+grant execute on function public.update_share(text, uuid, text, text) to anon, authenticated;
+
 -- Make the API see the new functions right away
 notify pgrst, 'reload schema';
