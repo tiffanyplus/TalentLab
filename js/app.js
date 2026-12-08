@@ -1609,8 +1609,8 @@ function describeChanges() {
     if ('desc' in ch) bits.push(sharedText.has(sp?.oid) && detail?.combined ? `text changed (all ${detail.combined} ranks)` : 'text changed');
     out.push({ kind: 'talent', uid: oid, act: ['Revert', () => revertTalent(oid)], icon: cur?.icon, title: b.name, sub, html: bits.join(' · '), detail });
   }
-  for (const a of d.add || []) out.push({ kind: 'new', uid: a.uid, act: ['Delete', () => deleteTalent(a.uid)], icon: a.icon, title: a.name, sub: esc(S.trees[a.tree]?.name), html: `new talent · R${a.row}C${a.col} · ${a.max} rank${a.max > 1 ? 's' : ''}` });
-  for (const oid of d.del || []) out.push({ kind: 'removed', act: ['Restore', () => restoreTalent(oid)], icon: S.baseIdx.get(oid).icon, title: S.baseIdx.get(oid).name, sub: tn(oidTree(oid)), html: 'talent removed' });
+  for (const a of d.add || []) out.push({ what: 'talent', kind: 'new', uid: a.uid, act: ['Delete', () => deleteTalent(a.uid)], icon: a.icon, title: a.name, sub: esc(S.trees[a.tree]?.name), html: `new talent · R${a.row}C${a.col} · ${a.max} rank${a.max > 1 ? 's' : ''}` });
+  for (const oid of d.del || []) out.push({ what: 'talent', kind: 'removed', act: ['Restore', () => restoreTalent(oid)], icon: S.baseIdx.get(oid).icon, title: S.baseIdx.get(oid).name, sub: tn(oidTree(oid)), html: 'talent removed' });
 
   for (const [oid, ch] of Object.entries(d.sp || {})) {
     const b = S.baseSpellIdx.get(oid);
@@ -1646,8 +1646,20 @@ function describeChanges() {
     if (!bits.length && sharedText.has(oid)) continue; // only the shared text changed: the talent entry covers it
     out.push({ kind: 'ability', uid: cur?.uid, act: ['Revert', () => revertSpell(cur?.uid)], icon: cur?.icon, title: b.name, sub: 'ability', html: bits.join(' · ') || 'changed', detail });
   }
-  for (const a of d.spadd || []) out.push({ kind: 'new', uid: a.uid, act: ['Delete', () => deleteSpell(a.uid)], icon: a.icon, title: a.name, sub: 'ability', html: 'new ability' });
-  for (const oid of d.spdel || []) out.push({ kind: 'removed', act: ['Restore', () => restoreSpell(oid)], icon: S.baseSpellIdx.get(oid).icon, title: oid, sub: 'ability', html: 'ability removed' });
+  for (const a of d.spadd || []) out.push({ what: 'ability', kind: 'new', uid: a.uid, act: ['Delete', () => deleteSpell(a.uid)], icon: a.icon, title: a.name, sub: 'ability', html: 'new ability' });
+  for (const oid of d.spdel || []) out.push({ what: 'ability', kind: 'removed', act: ['Restore', () => restoreSpell(oid)], icon: S.baseSpellIdx.get(oid).icon, title: oid, sub: 'ability', html: 'ability removed' });
+  // A new (or removed) talent and a new (or removed) ability with the same name are one spell: show one entry
+  for (const kind of ['new', 'removed']) {
+    for (const t of out.filter(c => c.kind === kind && c.what === 'talent')) {
+      const a = out.find(c => c.kind === kind && c.what === 'ability' && c.title === t.title);
+      if (!a) continue;
+      out.splice(out.indexOf(a), 1);
+      t.sub += ' · talent + ability';
+      t.html += kind === 'new' ? ' · also in abilities' : ' · ability removed too';
+      const [ta, aa] = [t.act?.[1], a.act?.[1]];
+      if (ta && aa) t.act = [t.act[0], () => { aa(); ta(); }];
+    }
+  }
   return out;
 }
 
