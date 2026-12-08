@@ -1452,6 +1452,22 @@ function renderSpellEditor(ed, s) {
     });
   };
 
+  // Reorder / duplicate ranks. Open state follows the rank that moved or was copied.
+  const afterRankShuffle = keepOpen => {
+    relabel(s.ranks);
+    syncToTalent(s, linkedTalent(s), 'desc');
+    open.clear(); if (keepOpen != null) open.add(keepOpen);
+  };
+  const moveRank = (from, to) => {
+    if (from === to || from < 0 || to < 0 || to >= s.ranks.length) return;
+    edit(() => { const [r] = s.ranks.splice(from, 1); s.ranks.splice(to, 0, r); afterRankShuffle(to); });
+  };
+  const copyRank = (i, below) => {
+    if (s.ranks.length === 1 && !s.ranks[0].rank) s.ranks[0].rank = 'Rank 1';
+    edit(() => { const at = below ? i + 1 : i; s.ranks.splice(at, 0, clone(s.ranks[i])); afterRankShuffle(at); });
+  };
+  let dragFrom = null;
+
   const rankCards = s.ranks.map((r, i) => {
     const summary = h('span', { class: 'rk-sum' }, rankSummaryText(r));
     const isOpen = open.has(i);
@@ -1463,13 +1479,32 @@ function renderSpellEditor(ed, s) {
       statsEditor(r, onFocus, lines => liveRank(i, 'lines', lines, summary)),
       h('div', { class: 'rk-text' }, h('span', { class: 'dim' }, 'Text: '), r.desc || '—'),
     ) : null;
-    return h('div', { class: 'rk' + (isOpen ? ' open' : '') },
-      h('div', { class: 'rk-head', onclick: () => { isOpen ? open.delete(i) : open.add(i); renderEditor(); } },
+    const card = h('div', { class: 'rk' + (isOpen ? ' open' : '') },
+      h('div', { class: 'rk-head', draggable: true, title: 'Drag to reorder · click to open',
+        onclick: () => { isOpen ? open.delete(i) : open.add(i); renderEditor(); },
+        ondragstart: e => { dragFrom = i; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/rank', String(i)); card.classList.add('rk-dragging'); },
+        ondragend: () => card.classList.remove('rk-dragging'),
+      },
+        h('span', { class: 'rk-grip', 'aria-hidden': 'true' }, '⠿'),
         h('span', { class: 'rk-caret' }, isOpen ? '▾' : '▸'),
         h('b', {}, r.rank || (s.ranks.length > 1 ? `Rank ${i + 1}` : 'Only rank')),
         summary,
-        h('button', { class: 'small-btn rk-del', title: 'Remove this rank', onclick: e => { e.stopPropagation(); removeRank(i); } }, '✕')),
+        h('span', { class: 'rk-tools' },
+          h('button', { class: 'small-btn', title: 'Copy this rank above', onclick: e => { e.stopPropagation(); copyRank(i, false); } }, '⧉↑'),
+          h('button', { class: 'small-btn', title: 'Copy this rank below', onclick: e => { e.stopPropagation(); copyRank(i, true); } }, '⧉↓'),
+          h('button', { class: 'small-btn rk-del', title: 'Remove this rank', onclick: e => { e.stopPropagation(); removeRank(i); } }, '✕'))),
       body);
+    // drop on a rank: the dragged rank takes this rank's place
+    card.addEventListener('dragover', e => { if (dragFrom == null) return; e.preventDefault(); card.classList.add(dragFrom < i ? 'rk-drop-below' : 'rk-drop-above'); });
+    card.addEventListener('dragleave', () => card.classList.remove('rk-drop-below', 'rk-drop-above'));
+    card.addEventListener('drop', e => {
+      card.classList.remove('rk-drop-below', 'rk-drop-above');
+      if (dragFrom == null) return;
+      e.preventDefault(); e.stopPropagation();
+      const from = dragFrom; dragFrom = null;
+      moveRank(from, i);
+    });
+    return card;
   });
 
   ed.replaceChildren(...[

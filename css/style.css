@@ -442,3 +442,11 @@ body:not(.mode-edit) #btnRestoreAll { display: none !important; }
 
 .chg-rank-n { display: block; margin-top: 5px; font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--gold-dim); }
 .chg-ranks .chg-diff { margin-top: 1px; }
+
+.rk-grip { color: #6b6b6b; cursor: grab; font-size: 13px; line-height: 1; }
+.rk-head[draggable="true"]:active { cursor: grabbing; }
+.rk-tools { display: flex; gap: 4px; flex-shrink: 0; }
+.rk-tools .small-btn { padding: 0 6px; font-size: 12px; }
+.rk-dragging { opacity: .4; }
+.rk-drop-above { box-shadow: 0 -3px 0 var(--edit); }
+.rk-drop-below { box-shadow: 0 3px 0 var(--edit); }
