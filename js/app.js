@@ -1551,6 +1551,9 @@ let allIconsPromise = null;
 function loadAllIcons() {
   if (!allIconsPromise) allIconsPromise = (async () => {
     const set = new Set();
+    // every icon in the WotLK (3.3.5a) client: spells, abilities, items, achievements
+    try { for (const n of await fetchJson('data/icons-wotlk.json')) set.add(n); } catch (e) { console.warn('icon list', e); }
+    // plus everything the WoW Forever class data uses (newer icons too)
     await Promise.all(S.classes.map(async c => {
       const { json } = await getClassJson(c.id);
       if (json) collectIcons(json, set);
@@ -1560,38 +1563,79 @@ function loadAllIcons() {
   return allIconsPromise;
 }
 
+const ICON_GROUPS = [
+  ['class', null], ['spell', 'Spells'], ['ability', 'Abilities'], ['inv', 'Items'],
+  ['achievement', 'Achievements'], ['other', 'Other'], ['all', 'Everything'],
+];
+const prettyTok = t => ({ deathknight: 'Death Knight', misc: 'Misc', bdg: 'BDG' }[t] || t.charAt(0).toUpperCase() + t.slice(1));
+
 function pickIcon(current, onPick) {
   const dlg = $('#iconDialog');
   const grid = $('#iconGrid');
   const chips = $('#iconChips');
+  const subChips = $('#iconSubChips');
   const label = $('#iconHover');
-  let filter = 'class';
+  let filter = 'class', sub = '';
   const pool = { class: [...S.classIcons].sort(), all: null };
   label.textContent = '';
-  const groups = [
-    ['class', S.cls?.name || 'This class'],
-    ['spell', 'Spells'],
-    ['ability', 'Abilities'],
-    ['inv', 'Items'],
-    ['other', 'Other'],
-    ['all', 'Everything'],
-  ];
-  const drawChips = () => chips.replaceChildren(...groups.map(([k, n]) => h('button', {
+
+  const inGroup = (list, g) => {
+    if (g === 'spell' || g === 'ability' || g === 'inv' || g === 'achievement') return list.filter(i => i.startsWith(g + '_'));
+    if (g === 'other') return list.filter(i => !/^(spell|ability|inv|achievement)_/.test(i));
+    return list;
+  };
+  const base = () => filter === 'class' ? pool.class : inGroup(pool.all || pool.class, filter);
+  const subOf = i => i.split('_')[1] || '';
+
+  const drawChips = () => chips.replaceChildren(...ICON_GROUPS.map(([k, n]) => h('button', {
     type: 'button', class: 'chip' + (filter === k ? ' active' : ''),
-    onclick: () => { filter = k; drawChips(); draw(); },
-  }, n)));
-  const draw = () => {
-    let list = filter === 'class' ? pool.class : (pool.all || pool.class);
-    if (filter === 'spell' || filter === 'ability' || filter === 'inv') list = list.filter(i => i.startsWith(filter + '_'));
-    if (filter === 'other') list = list.filter(i => !/^(spell|ability|inv)_/.test(i));
-    $('#iconCount').textContent = `${list.length} icons${filter !== 'class' && !pool.all ? ' · loading the other classes…' : ''}`;
-    grid.replaceChildren(...list.map(ic => h('button', {
+    onclick: () => { filter = k; sub = ''; drawChips(); draw(); },
+  }, n || S.cls?.name || 'This class')));
+
+  const drawSub = list => {
+    if (!['spell', 'ability', 'inv', 'achievement'].includes(filter)) { subChips.replaceChildren(); subChips.hidden = true; return; }
+    const counts = new Map();
+    for (const i of list) { const t = subOf(i); if (t) counts.set(t, (counts.get(t) || 0) + 1); }
+    const top = [...counts].filter(([, n]) => n >= 4).sort((a, b) => b[1] - a[1]).slice(0, 40).sort((a, b) => a[0].localeCompare(b[0]));
+    subChips.hidden = !top.length;
+    subChips.replaceChildren(
+      h('button', { type: 'button', class: 'chip sub' + (!sub ? ' active' : ''), onclick: () => { sub = ''; draw(); } }, 'All'),
+      ...top.map(([t, n]) => h('button', { type: 'button', class: 'chip sub' + (sub === t ? ' active' : ''), title: `${n} icons`, onclick: () => { sub = t; draw(); } }, prettyTok(t))));
+  };
+
+  // render in batches as you scroll, so thousands of icons stay quick
+  let list = [], shown = 0, observer = null;
+  const BATCH = 300;
+  const more = () => {
+    const frag = document.createDocumentFragment();
+    for (const ic of list.slice(shown, shown + BATCH)) frag.append(h('button', {
       type: 'button', title: ic, class: ic === current ? 'current' : '',
       onmouseenter: () => (label.textContent = ic),
       onclick: () => { dlg.close(); if (ic !== current) onPick(ic); },
-    }, iconImg(ic))));
+    }, iconImg(ic)));
+    shown += BATCH;
+    const sentinel = grid.querySelector('.icon-sentinel');
+    sentinel ? grid.insertBefore(frag, sentinel) : grid.append(frag);
+    if (shown >= list.length) grid.querySelector('.icon-sentinel')?.remove();
+  };
+  const draw = () => {
+    const all = base();
+    drawSub(all);
+    list = sub ? all.filter(i => subOf(i) === sub) : all;
+    $('#iconCount').textContent = `${list.length} icons${filter !== 'class' && !pool.all ? ' · loading…' : ''}`;
+    grid.replaceChildren();
+    shown = 0;
+    observer?.disconnect();
+    if (list.length > BATCH) {
+      const sentinel = h('div', { class: 'icon-sentinel' });
+      grid.append(sentinel);
+      observer = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) more(); }, { root: grid, rootMargin: '400px' });
+      observer.observe(sentinel);
+    }
+    more();
     grid.scrollTop = 0;
   };
+  dlg.addEventListener('close', () => observer?.disconnect(), { once: true });
   drawChips(); draw();
   dlg.showModal();
   loadAllIcons().then(set => {

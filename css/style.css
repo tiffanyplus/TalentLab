@@ -450,3 +450,7 @@ body:not(.mode-edit) #btnRestoreAll { display: none !important; }
 .rk-dragging { opacity: .4; }
 .rk-drop-above { box-shadow: 0 -3px 0 var(--edit); }
 .rk-drop-below { box-shadow: 0 3px 0 var(--edit); }
+
+.sub-chips { margin-top: -4px; padding-left: 8px; border-left: 2px solid var(--line); max-height: 92px; overflow-y: auto; }
+.chip.sub { padding: 1px 8px; font-size: 11px; }
+.icon-sentinel { grid-column: 1 / -1; height: 1px; }
