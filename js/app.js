@@ -17,8 +17,8 @@ const COLS = 4;
 const POINTS_PER_ROW = 5;
 const FIRST_TALENT_LEVEL = 10;
 const LS = 'talentlab2:';
-const T_FIELDS = ['name', 'max', 'row', 'col', 'icon', 'desc', 'req', 'passive'];
-const S_FIELDS = ['name', 'icon', 'tab', 'talent', 'ranks'];
+const T_FIELDS = ['name', 'max', 'row', 'col', 'icon', 'desc', 'req', 'passive', 'effects'];
+const S_FIELDS = ['name', 'icon', 'tab', 'talent', 'ranks', 'effects'];
 const R_KEYS = ['rank', 'level', 'lines', 'desc'];
 const ICON_RE = /^[a-z][a-z0-9]*_[a-z0-9_]+$/i;
 // The export has no icons for the General tab; use the usual in-game ones.
@@ -275,7 +275,8 @@ function applySpellDiff(base, d = {}) {
     if (del.has(b.oid)) continue;
     const ch = clone(d.sp?.[b.oid] || {});
     const n = { ...clone(b) };
-    for (const k of ['name', 'icon', 'tab', 'talent', 'ranks']) if (k in ch && ch[k] !== null) n[k] = ch[k];
+    for (const k of ['name', 'icon', 'tab', 'talent', 'ranks', 'effects']) if (k in ch && ch[k] !== null) n[k] = ch[k];
+    if ('effects' in ch && ch.effects === null) delete n.effects;
     if (!('ranks' in ch) && R_KEYS.some(k => k in ch)) { // old single-rank edit: apply to the top rank
       const top = n.ranks[n.ranks.length - 1];
       for (const k of R_KEYS) if (k in ch) top[k] = ch[k] ?? (k === 'lines' ? [] : k === 'level' ? null : '');
@@ -689,6 +690,7 @@ function drawArrows() {
 
 // ---------------------------------------------------------------- abilities
 function renderSpells() {
+  renderEffects();
   const sec = $('#abilities');
   if (!S.spells.length && !S.baseSpells.length) { sec.hidden = true; return; }
   sec.hidden = false;
@@ -873,6 +875,7 @@ function showTalentTip(t, anchor) {
     if (canAdd(tree, t)) L.push('<div class="tt-hint">Click to learn</div>');
     if (r && canRemove(tree, t)) L.push('<div class="tt-hint" style="color:#aaa">Right-click to unlearn</div>');
   }
+  if (t.effects?.length) L.push(effectsTipHtml(t.effects));
   if (isEdited(t)) L.push(`<div class="tt-edited">${t.oid ? '● Changed from the original' : '● New talent'}</div>`);
   $('#tooltip').innerHTML = L.join('');
   placeTip(anchor);
@@ -890,6 +893,7 @@ function showSpellTip(s, anchor) {
   if (s.ranks.length > 1) L.push(`<div class="tt-rank">${s.ranks.length} ranks, learned at level ${s.ranks.map(r => r.level ?? '?').join(', ')}</div>`);
   else if (tr.level) L.push(`<div class="tt-rank">Learned at level ${esc(tr.level)}</div>`);
   if (s.talent) L.push('<div class="tt-rank">Comes from a talent</div>');
+  if (s.effects?.length) L.push(effectsTipHtml(s.effects));
   if (spellEdited(s)) L.push(`<div class="tt-edited">${s.oid ? '● Changed from the original' : '● New ability'}</div>`);
   if (S.mode === 'build') L.push('<div class="tt-hint" style="color:#aaa">Click to edit</div>');
   $('#tooltip').innerHTML = L.join('');
@@ -1013,10 +1017,106 @@ function linkedTalent(s) {
   for (const tree of S.trees) { const t = tree.talents.find(x => x.name === s.name); if (t) return t; }
   return null;
 }
+// ---------------------------------------------------------------- buffs & debuffs
+// effect: { name, kind, icon, duration (sec), stacks, dispel, desc }
+const EFFECT_KINDS = [
+  ['debuff', 'Debuff on target'], ['buff', 'Buff on you'], ['party', 'Buff on party/raid'],
+  ['self-debuff', 'Debuff on you'], ['aoe', 'Area effect'],
+];
+const DISPELS = ['', 'Magic', 'Curse', 'Poison', 'Disease', 'Enrage'];
+const kindName = k => (EFFECT_KINDS.find(x => x[0] === k) || [k, k])[1];
+const fmtDur = d => !d ? '' : d >= 3600 && d % 3600 === 0 ? `${d / 3600} hr` : d >= 60 && d % 60 === 0 ? `${d / 60} min` : `${d} sec`;
+function effectMeta(e) {
+  return [kindName(e.kind), fmtDur(+e.duration), +e.stacks > 1 ? `stacks to ${e.stacks}` : '', e.dispel ? `${e.dispel}` : ''].filter(Boolean).join(' · ');
+}
+function effectsTipHtml(list) {
+  if (!list?.length) return '';
+  return '<div class="tt-effects">' + list.map(e =>
+    `<div class="tt-eff tt-eff-${esc(e.kind)}"><img src="${esc(iconUrl(e.icon))}" alt=""><div><div class="tt-eff-name">${esc(e.name || 'Effect')}</div>` +
+    `<div class="tt-eff-meta">${esc(effectMeta(e))}</div>${e.desc ? `<div class="tt-eff-desc">${esc(e.desc)}</div>` : ''}</div></div>`).join('') + '</div>';
+}
+function describeEffects(before = [], after = []) {
+  const bn = new Map(before.map(e => [e.name, e])), an = new Map(after.map(e => [e.name, e]));
+  const out = [];
+  for (const [n] of an) if (!bn.has(n)) out.push(`+ <b>${esc(n || 'effect')}</b>`);
+  for (const [n] of bn) if (!an.has(n)) out.push(`− ${esc(n || 'effect')}`);
+  for (const [n, e] of an) if (bn.has(n) && !same(e, bn.get(n))) out.push(`${esc(n)} changed`);
+  return out.length ? 'buffs/debuffs: ' + out.join(', ') : '';
+}
+
+// Editor section: list of effects with add / remove; typing is live, the rest is one undo step each.
+function effectsEditor(obj, onFocus, after) {
+  const list = clone(obj.effects || []);
+  const save = (structural) => {
+    const fn = () => { if (list.length) obj.effects = clone(list); else delete obj.effects; after(); };
+    if (structural) edit(fn);
+    else { flushPending(); fn(); saveEdits(); renderTrees(); renderSpells(); renderChanges(); }
+  };
+  const row = (e, i) => {
+    const inp = (key, attrs) => h('input', { onfocus: onFocus, value: e[key] ?? '', oninput: ev => { e[key] = attrs?.type === 'number' ? (ev.target.value === '' ? null : +ev.target.value) : ev.target.value; save(false); }, ...attrs });
+    const sel = (key, opts) => h('select', { onfocus: onFocus, onchange: ev => { e[key] = ev.target.value; save(true); } },
+      ...opts.map(([v, n]) => h('option', { value: v, selected: (e[key] || '') === v }, n)));
+    return h('div', { class: 'eff-row eff-' + e.kind },
+      h('div', { class: 'eff-top' },
+        h('button', { class: 'eff-icon', title: 'Choose icon', onclick: () => pickIcon(e.icon, ic => { e.icon = ic; save(true); }) }, iconImg(e.icon)),
+        inp('name', { placeholder: 'Name, e.g. Mortal Wound', class: 'eff-name' }),
+        h('button', { class: 'small-btn rk-del', title: 'Remove', onclick: () => { list.splice(i, 1); save(true); } }, '✕')),
+      h('div', { class: 'eff-grid' },
+        h('label', {}, 'Type', sel('kind', EFFECT_KINDS)),
+        h('label', {}, 'Duration (sec)', inp('duration', { type: 'number', min: 0, step: 'any', placeholder: '–' })),
+        h('label', {}, 'Stacks', inp('stacks', { type: 'number', min: 1, step: 1, placeholder: '1' })),
+        h('label', {}, 'Dispel', sel('dispel', DISPELS.map(d => [d, d || 'None'])))),
+      h('textarea', { onfocus: onFocus, rows: 2, placeholder: 'What it does, e.g. Healing received reduced by 50%.', value: e.desc || '', oninput: ev => { e.desc = ev.target.value; save(false); } }),
+    );
+  };
+  return h('div', { class: 'ed-section' },
+    h('div', { class: 'ed-section-title' }, `Buffs & debuffs (${list.length})`,
+      h('button', { class: 'small-btn', onclick: () => {
+        list.push({ name: '', kind: 'debuff', icon: obj.icon || FALLBACK_ICON, duration: 10, stacks: null, dispel: '', desc: '' });
+        save(true);
+        setTimeout(() => $$('.eff-name').pop()?.focus(), 0);
+      } }, '+ Add effect')),
+    list.length ? null : h('div', { class: 'hint' }, 'Effects this applies, like a debuff on the target or a buff on you. They show in the tooltip and in the Buffs & debuffs overview.'),
+    ...list.map(row));
+}
+
+// Overview of every effect in the class, with its source
+function renderEffects() {
+  const sec = $('#effectsPanel');
+  if (!sec) return;
+  const seen = new Set(), items = [];
+  for (const tree of S.trees) for (const t of tree.talents) for (const e of t.effects || []) {
+    const linked = linkedSpell(t);
+    items.push({ e, src: t.name, srcKind: linked && same(linked.effects, t.effects) ? 'talent + ability' : 'talent', uid: t.uid });
+    if (linked && same(linked.effects, t.effects)) seen.add(linked.uid);
+  }
+  for (const sp of S.spells) if (!seen.has(sp.uid)) for (const e of sp.effects || []) items.push({ e, src: sp.name, srcKind: 'ability', uid: sp.uid });
+  sec.hidden = !items.length;
+  if (!items.length) return;
+  const groups = [['Debuffs', x => x.e.kind === 'debuff' || x.e.kind === 'self-debuff' || x.e.kind === 'aoe'], ['Buffs', x => x.e.kind === 'buff' || x.e.kind === 'party']];
+  $('#effectCols').replaceChildren(...groups.map(([title, f]) => {
+    const list = items.filter(f).sort((a, b) => (a.e.name || '').localeCompare(b.e.name || ''));
+    return h('div', { class: 'ab-col' },
+      h('div', { class: 'ab-head static' }, title, h('span', { class: 'ab-count' }, String(list.length))),
+      h('div', { class: 'ab-list' }, ...list.map(x => {
+        const card = h('button', { class: 'ab-card eff-card eff-' + x.e.kind, onclick: () => { if (S.mode !== 'edit') setMode('edit'); select(x.uid); } },
+          h('span', { class: 'ab-icon' }, iconImg(x.e.icon)),
+          h('span', { class: 'ab-text' },
+            h('span', { class: 'ab-name' }, x.e.name || 'Effect'),
+            h('span', { class: 'ab-meta' }, `${effectMeta(x.e)} · from ${x.src} (${x.srcKind})`),
+            x.e.desc ? h('span', { class: 'ab-desc' }, x.e.desc) : null));
+        card.addEventListener('mouseenter', () => { $('#tooltip').innerHTML = `<div class="tt-name">${esc(x.src)}</div>` + effectsTipHtml([x.e]); placeTip(card); });
+        card.addEventListener('mouseleave', hideTooltip);
+        return card;
+      })));
+  }));
+}
+
 function syncToSpell(t, sp, key) {
   if (!sp) return;
   if (key === 'name') sp.name = t.name;
   if (key === 'icon') sp.icon = t.icon;
+  if (key === 'effects') { if (t.effects?.length) sp.effects = clone(t.effects); else delete sp.effects; }
   if (key === 'desc') {
     sp.ranks = clone(sp.ranks);
     if (sp.ranks.length >= t.max) t.desc.forEach((d, i) => { if (sp.ranks[i]) sp.ranks[i].desc = d; });
@@ -1026,6 +1126,7 @@ function syncToSpell(t, sp, key) {
 function syncToTalent(sp, t, key) {
   if (!t) return;
   if (key === 'icon') t.icon = sp.icon;
+  if (key === 'effects') { if (sp.effects?.length) t.effects = clone(sp.effects); else delete t.effects; }
   if (key === 'desc') {
     if (t.max <= sp.ranks.length) t.desc = sp.ranks.slice(0, t.max).map(r => r.desc);
     else { const d = t.desc.slice(); d[d.length - 1] = topRank(sp).desc; t.desc = d; }
@@ -1183,6 +1284,7 @@ function renderTalentEditor(ed, { t, ti, tree }) {
     h('label', { class: 'field' }, 'Requires (that talent must be maxed)', reqSelect),
     h('label', { class: 'field check' }, h('input', { type: 'checkbox', checked: t.passive !== false, onchange: e => edit(() => { t.passive = e.target.checked; }, { editor: false }) }), 'Passive (untick for an active ability)'),
     rankSection,
+    effectsEditor(t, onFocus, () => syncToSpell(t, linkedSpell(t), 'effects')),
     b ? h('div', { class: 'ed-section' },
       h('div', { class: 'ed-section-title' }, 'Original',
         isEdited(t) ? h('button', { class: 'small-btn', onclick: () => revertTalent(t.uid) }, 'Revert') : null),
@@ -1526,6 +1628,7 @@ function renderSpellEditor(ed, s) {
       h('label', { class: 'field check', style: { alignSelf: 'end' } }, h('input', { type: 'checkbox', checked: !!s.talent, onchange: e => edit(() => { s.talent = e.target.checked; }, { editor: false }) }), 'Learned from a talent'),
     ),
     renderRankText(textCtx('spell', s), onFocus),
+    effectsEditor(s, onFocus, () => syncToTalent(s, linkedTalent(s), 'effects')),
     h('div', { class: 'ed-section' },
       h('div', { class: 'ed-section-title' }, `Ranks (${s.ranks.length})`,
         h('span', {},
@@ -1659,8 +1762,15 @@ function textDetail(from, to) {
   if (from.length < 2 && to.length < 2) return { from: from[0] ?? '', to: to[0] ?? '' };
   const a = combinedText(from), b = combinedText(to);
   if (a != null && b != null) return { from: a, to: b, combined: Math.max(from.length, to.length) };
+  // one diff per changed rank, but ranks with exactly the same change are shown once ("Ranks 3–6")
   const ranks = [];
-  for (let i = 0; i < Math.max(from.length, to.length); i++) if (!same(from[i], to[i])) ranks.push({ i, from: from[i] ?? '', to: to[i] ?? '' });
+  for (let i = 0; i < Math.max(from.length, to.length); i++) {
+    if (same(from[i], to[i])) continue;
+    const sig = JSON.stringify(wordDiff(from[i] ?? '', to[i] ?? '').filter(x => x[0] !== '='));
+    const last = ranks[ranks.length - 1];
+    if (last && last.sig === sig && last.j === i - 1) { last.j = i; continue; }
+    ranks.push({ i, j: i, sig, from: from[i] ?? '', to: to[i] ?? '' });
+  }
   return { ranks };
 }
 
@@ -1672,6 +1782,7 @@ function describeChanges() {
     out.push({ kind: 'tree', act: ['Revert', () => revertTree(+ti)], html: `Tree <b>${tn(ti)}</b>${v.name !== S.base[ti].name ? ` renamed to <b>${esc(v.name)}</b>` : ''}${v.icon !== S.base[ti].icon ? ' · new icon' : ''}` });
   }
   const sharedText = new Set(); // abilities whose text change is already shown on their talent
+  const sharedFx = new Set();   // ... and whose buffs/debuffs change is
   for (const [oid, ch] of Object.entries(d.t || {})) {
     const b = S.baseIdx.get(oid);
     const cur = findTalent(oid)?.t;
@@ -1682,6 +1793,7 @@ function describeChanges() {
     if ('icon' in ch) bits.push('new icon');
     if ('req' in ch) bits.push(ch.req ? `now requires ${esc(ch.req)}` : 'requirement removed');
     if ('passive' in ch) bits.push(ch.passive ? 'now passive' : 'now active');
+    if ('effects' in ch) { const t = describeEffects(b.effects, cur?.effects); if (t) bits.push(t); const ls = cur && linkedSpell(cur); if (ls?.oid && same(ls.effects, cur.effects)) sharedFx.add(ls.oid); }
     let detail = 'desc' in ch ? textDetail(b.desc, cur?.desc || ch.desc || []) : null;
     let sub = tn(oidTree(oid));
     // Talent that shares its text with a same-named ability: show the ability's ranks here, once
@@ -1706,6 +1818,7 @@ function describeChanges() {
     if ('icon' in ch) bits.push('new icon');
     if ('tab' in ch) bits.push(`moved to ${esc(S.spellTabs[ch.tab])}`);
     if ('talent' in ch) bits.push(ch.talent ? 'now from a talent' : '<b>now baseline</b>');
+    if ('effects' in ch && !sharedFx.has(oid)) { const t = describeEffects(b.effects, cur?.effects); if (t) bits.push(t); }
     if ('ranks' in ch && cur) {
       const A = b.ranks, B = cur.ranks;
       if (A.length !== B.length) bits.push(`ranks ${A.length} → ${B.length}`);
@@ -1728,7 +1841,7 @@ function describeChanges() {
       } else if (changed.length) bits.push(changed.map(x => `${esc(x.label)}: ${x.what.join(', ')}`).join(' · '));
       detail = sharedText.has(oid) ? null : textDetail(A.map(r => r.desc), B.map(r => r.desc));
     }
-    if (!bits.length && sharedText.has(oid)) continue; // only the shared text changed: the talent entry covers it
+    if (!bits.length && (sharedText.has(oid) || sharedFx.has(oid))) continue; // only the shared text changed: the talent entry covers it
     out.push({ kind: 'ability', uid: cur?.uid, act: ['Revert', () => revertSpell(cur?.uid)], icon: cur?.icon, title: b.name, sub: 'ability', html: bits.join(' · ') || 'changed', detail });
   }
   for (const a of d.spadd || []) out.push({ what: 'ability', kind: 'new', uid: a.uid, act: ['Delete', () => deleteSpell(a.uid)], icon: a.icon, title: a.name, sub: 'ability', html: 'new ability' });
@@ -1809,7 +1922,7 @@ function renderChanges() {
       c.title ? h('div', { class: 'chg-title' }, c.title, c.sub ? h('span', { class: 'chg-sub', html: ' · ' + c.sub }) : null) : null,
       h('div', { class: 'chg-what', html: c.html }),
       c.detail ? (c.detail.ranks
-        ? h('div', { class: 'chg-ranks' }, ...c.detail.ranks.map(r => h('div', { class: 'chg-rank' }, h('span', { class: 'chg-rank-n' }, `Rank ${r.i + 1}`), diffNode(r.from, r.to))))
+        ? h('div', { class: 'chg-ranks' }, ...c.detail.ranks.map(r => h('div', { class: 'chg-rank' }, h('span', { class: 'chg-rank-n' }, r.j > r.i ? `Ranks ${r.i + 1}–${r.j + 1}` : `Rank ${r.i + 1}`), diffNode(r.from, r.to))))
         : h('div', {}, c.detail.combined ? h('div', { class: 'chg-rank-n' }, `All ${c.detail.combined} ranks (values per rank)`) : null, diffNode(c.detail.from, c.detail.to))) : null,
     ),
     c.act ? h('button', {
@@ -1932,7 +2045,7 @@ function changesText() {
   const txt = html => { tmp.innerHTML = html; return tmp.textContent; };
   const line = c => {
     let s = `- ${c.title ? c.title + (c.sub ? ` (${txt(c.sub)})` : '') + ': ' : ''}${txt(c.html)}`;
-    if (c.detail?.ranks) for (const r of c.detail.ranks) s += `\n    rank ${r.i + 1} was: ${r.from}\n    rank ${r.i + 1} now: ${r.to}`;
+    if (c.detail?.ranks) for (const r of c.detail.ranks) { const n = r.j > r.i ? `ranks ${r.i + 1}-${r.j + 1}` : `rank ${r.i + 1}`; s += `\n    ${n} was: ${r.from}\n    ${n} now: ${r.to}`; }
     else if (c.detail) s += `\n    was: ${c.detail.from}\n    now: ${c.detail.to}`;
     return s;
   };
