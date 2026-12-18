@@ -866,6 +866,36 @@ function revertTree(ti) {
   edit(() => { S.trees[ti].name = b.name; S.trees[ti].icon = b.icon; }, { editor: false });
 }
 
+// Original texts fitted to the current number of ranks (extra ranks repeat the last original text)
+function fitDescs(orig, n) {
+  const out = orig.slice(0, n);
+  while (out.length < n) out.push(orig[orig.length - 1] ?? '');
+  return out;
+}
+function revertTalentText(uid) {
+  const f = findTalent(uid);
+  const b = f?.t.oid && S.baseIdx.get(f.t.oid);
+  if (!b) return;
+  edit(() => {
+    f.t.desc = fitDescs(b.desc, f.t.max);
+    const sp = linkedSpell(f.t), bsp = sp?.oid && S.baseSpellIdx.get(sp.oid);
+    if (bsp) sp.ranks = sp.ranks.map((r, i) => ({ ...r, desc: fitDescs(bsp.ranks.map(x => x.desc), sp.ranks.length)[i] }));
+    else syncToSpell(f.t, sp, 'desc');
+  });
+  toast('Original text restored');
+}
+function revertSpellText(uid) {
+  const s = findSpell(uid);
+  const b = s?.oid && S.baseSpellIdx.get(s.oid);
+  if (!b) return;
+  edit(() => {
+    const orig = fitDescs(b.ranks.map(r => r.desc), s.ranks.length);
+    s.ranks = s.ranks.map((r, i) => ({ ...r, desc: orig[i] }));
+    syncToTalent(s, linkedTalent(s), 'desc');
+  });
+  toast('Original text restored');
+}
+
 function revertSpell(uid) {
   const s = findSpell(uid);
   const b = s?.oid && S.baseSpellIdx.get(s.oid);
@@ -1317,7 +1347,7 @@ function renderTalentEditor(ed, { t, ti, tree }) {
     effectsEditor(t, onFocus, () => syncToSpell(t, linkedSpell(t), 'effects')),
     b ? h('div', { class: 'ed-section' },
       h('div', { class: 'ed-section-title' }, 'Original',
-        isEdited(t) ? h('button', { class: 'small-btn', onclick: () => revertTalent(t.uid) }, 'Revert') : null),
+        h('button', { class: 'small-btn', id: 'ed-revert-text', disabled: same(t.desc, fitDescs(b.desc, t.max)), title: 'Put back only the original text; position, ranks and the rest stay as they are', onclick: () => revertTalentText(t.uid) }, '↺ Revert text')),
       h('div', { class: 'orig', html:
         `<b>${esc(b.name)}</b> — ${esc(S.base[oidTree(t.oid)].name)}, row ${b.row} col ${b.col}, ${b.max} rank${b.max > 1 ? 's' : ''}${b.req ? `, requires ${esc(b.req)}` : ''}<br>` +
         b.desc.map((d, i) => `<span class="dim">${i + 1}.</span> ${esc(d)}`).join('<br>') +
@@ -1666,7 +1696,8 @@ function renderSpellEditor(ed, s) {
           h('button', { class: 'small-btn', onclick: addRank, title: 'Add a rank (copies the last one)' }, '+ Add rank'))),
       h('div', { class: 'rk-list' }, ...rankCards)),
     b ? h('div', { class: 'ed-section' },
-      h('div', { class: 'ed-section-title' }, 'Original'),
+      h('div', { class: 'ed-section-title' }, 'Original',
+        h('button', { class: 'small-btn', id: 'ed-revert-text', disabled: same(s.ranks.map(r => r.desc), fitDescs(b.ranks.map(r => r.desc), s.ranks.length)), title: 'Put back only the original text of every rank; levels, costs and the rest stay as they are', onclick: () => revertSpellText(s.uid) }, '↺ Revert text')),
       h('div', { class: 'orig', html: `<b>${esc(b.name)}</b>${b.talent ? ' · from a talent' : ''} · ${b.ranks.length} rank${b.ranks.length > 1 ? 's' : ''}<br>` +
         b.ranks.map(r => `<span class="dim">${esc(r.rank || '—')}${r.level ? ` · Lv ${esc(r.level)}` : ''}${r.lines.length ? ' · ' + esc(r.lines.join(' · ')) : ''}</span>`).join('<br>') +
         `<br>${esc(topRank(b).desc)}` }),
@@ -1933,6 +1964,12 @@ function diffNode(from, to) {
 function renderChanges() {
   const rb = $('#ed-revert');
   if (rb && S.sel) { const t = findTalent(S.sel)?.t, sp = findSpell(S.sel); rb.disabled = t ? !isEdited(t) : sp ? !spellEdited(sp) : true; }
+  const rt = $('#ed-revert-text');
+  if (rt && S.sel) {
+    const t = findTalent(S.sel)?.t, sp = findSpell(S.sel);
+    const bt = t?.oid && S.baseIdx.get(t.oid), bs = sp?.oid && S.baseSpellIdx.get(sp.oid);
+    rt.disabled = t ? !bt || same(t.desc, fitDescs(bt.desc, t.max)) : sp ? !bs || same(sp.ranks.map(r => r.desc), fitDescs(bs.ranks.map(r => r.desc), sp.ranks.length)) : true;
+  }
   const list = S.cls && (S.trees.length || S.spells.length) ? describeChanges() : [];
   $('#changesCount').textContent = list.length;
   const gen = S.raw?.generated ? ` (data from ${esc(S.raw.generated)}${S.hotfixNote ? ' + ' + esc(S.hotfixNote) : ''})` : '';
