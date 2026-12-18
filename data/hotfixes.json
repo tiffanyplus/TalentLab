@@ -1,0 +1,29 @@
+{
+  "_readme": "Game changes that are live but not yet in talentsforever.com's data. Each patch only applies while the data still has the old value ('when'), so it retires itself once talentsforever updates. Types: talent (set fields), text (replace in a talent's and same-named ability's descriptions), lines (replace in an ability's cost/cast/cooldown lines).",
+  "label": "hotfixes of 15 Dec 2026",
+  "patches": [
+    {
+      "class": "warrior", "type": "talent", "name": "Iron Will",
+      "when": { "max": 5 },
+      "set": {
+        "max": 3,
+        "desc": [
+          "Reduces the duration of Stun and Fear effects inflicted on you by 5%.",
+          "Reduces the duration of Stun and Fear effects inflicted on you by 10%.",
+          "Reduces the duration of Stun and Fear effects inflicted on you by 15%."
+        ]
+      },
+      "source": "WoW: Forever hotfixes, 15 Dec 2026: Iron Will is now a 3-point talent, 5/10/15% (was 5 points, 3/6/9/12/15%)"
+    },
+    {
+      "class": "warrior", "type": "text", "name": "Mortal Strike",
+      "find": "deals weapon damage plus", "replace": "deals 150% weapon damage plus",
+      "source": "WoW: Forever hotfixes, 15 Dec 2026: Mortal Strike now deals 150% weapon damage (was 100%). Tooltip wording reconstructed from the patch note."
+    },
+    {
+      "class": "warrior", "type": "lines", "name": "Spearing Strike",
+      "find": "20 sec cooldown", "replace": "15 sec cooldown",
+      "source": "WoW: Forever hotfixes, 15 Dec 2026: Spearing Strike cooldown reduced to 15 sec (was 20)"
+    }
+  ]
+}

@@ -470,6 +470,35 @@ async function getClassJson(id) {
   return res;
 }
 
+// Live game changes not yet in talentsforever's data (data/hotfixes.json). A patch only applies
+// while the data still has the old value, so it stops by itself once talentsforever updates.
+let hotfixesPromise = null;
+async function applyHotfixes(cls) {
+  if (!hotfixesPromise) hotfixesPromise = fetchJson('data/hotfixes.json').catch(() => ({ patches: [] }));
+  const hf = await hotfixesPromise;
+  let applied = 0;
+  for (const p of hf.patches || []) {
+    if (p.class !== cls) continue;
+    const talents = S.base.flatMap(t => t.talents).filter(t => t.name === p.name);
+    const spell = S.baseSpells.find(sp => sp.name === p.name);
+    if (p.type === 'talent') {
+      for (const t of talents) {
+        if (Object.entries(p.when || {}).every(([k, v]) => same(t[k], v))) { Object.assign(t, clone(p.set)); applied++; }
+      }
+    } else if (p.type === 'text') {
+      let hit = false;
+      for (const t of talents) t.desc = t.desc.map(d => d.includes(p.find) ? (hit = true, d.split(p.find).join(p.replace)) : d);
+      if (spell) for (const r of spell.ranks) if (r.desc.includes(p.find)) { r.desc = r.desc.split(p.find).join(p.replace); hit = true; }
+      if (hit) applied++;
+    } else if (p.type === 'lines' && spell) {
+      let hit = false;
+      for (const r of spell.ranks) r.lines = r.lines.map(l => l.includes(p.find) ? (hit = true, l.split(p.find).join(p.replace)) : l);
+      if (hit) applied++;
+    }
+  }
+  return applied ? (hf.label || 'recent hotfixes') : '';
+}
+
 async function selectClass(id, opts = {}) {
   suppressLive = true;
   try { await selectClassInner(id, opts); } finally { suppressLive = false; }
@@ -496,6 +525,7 @@ async function selectClassInner(id, { build = null, diff = null } = {}) {
   S.baseIdx = new Map(S.base.flatMap(t => t.talents.map(x => [x.oid, x])));
   S.baseSpells = normalizeSpells(json);
   S.baseSpellIdx = new Map(S.baseSpells.map(s => [s.oid, s]));
+  S.hotfixNote = await applyHotfixes(id);
   const d = diff || store.get('edits:' + id) || {};
   S.trees = applyDiff(S.base, d);
   S.spells = applySpellDiff(S.baseSpells, d);
@@ -1905,7 +1935,7 @@ function renderChanges() {
   if (rb && S.sel) { const t = findTalent(S.sel)?.t, sp = findSpell(S.sel); rb.disabled = t ? !isEdited(t) : sp ? !spellEdited(sp) : true; }
   const list = S.cls && (S.trees.length || S.spells.length) ? describeChanges() : [];
   $('#changesCount').textContent = list.length;
-  const gen = S.raw?.generated ? ` (data from ${esc(S.raw.generated)})` : '';
+  const gen = S.raw?.generated ? ` (data from ${esc(S.raw.generated)}${S.hotfixNote ? ' + ' + esc(S.hotfixNote) : ''})` : '';
   $('#changesSource').innerHTML = S.cls ? `Compared with the original WoW Forever data${gen}` : '';
   const ul = $('#changesList');
   if (!list.length) {
